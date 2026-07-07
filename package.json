@@ -1,0 +1,31 @@
+{
+  "name": "@agent/frontend-monorepo",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "install:all": "pnpm install",
+    "dev:web": "pnpm --filter web dev",
+    "build:web": "pnpm --filter web build",
+    "dev:electron": "pnpm --filter electron dev",
+    "build:electron": "pnpm --filter electron build",
+    "dev:mini": "pnpm --filter miniprogram dev:h5",
+    "build:mini": "pnpm --filter miniprogram build:h5",
+    "lint": "pnpm --filter \"@agent/*\" lint",
+    "build:all": "pnpm build:web && pnpm build:electron && pnpm build:mini"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "typescript": "^5.5.0",
+    "@typescript-eslint/eslint-plugin": "^7.10.0",
+    "@typescript-eslint/parser": "^7.10.0",
+    "eslint": "^8.57.0",
+    "eslint-config-prettier": "^9.1.0",
+    "eslint-plugin-prettier": "^5.1.3",
+    "prettier": "^3.2.5"
+  },
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=9.0.0"
+  }
+}
