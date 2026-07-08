@@ -1,8 +1,8 @@
-import { TaskData } from '@agent/shared';
+import { TaskCardData, TaskData } from '@agent/shared';
 import { AlertCircle, Clock, User, CheckCircle2, Wrench, Sparkles, Settings } from 'lucide-react';
 
 interface TaskCardProps {
-  tasks: TaskData[];
+  data: TaskCardData;
 }
 
 const getTaskTypeIcon = (type: TaskData['type']) => {
@@ -83,10 +83,11 @@ const getStatusLabel = (status: TaskData['status']) => {
   }
 };
 
-export default function TaskCard({ tasks }: TaskCardProps) {
+export default function TaskCard({ data }: TaskCardProps) {
   return (
     <div className="space-y-3">
-      {tasks.map((task) => (
+      {data.title && <p className="text-sm font-medium text-gray-700">{data.title}</p>}
+      {data.items.map((task) => (
         <div key={task.id} className="bg-white border border-gray-100 rounded-xl p-4 hover:shadow-md transition-shadow">
           <div className="flex items-start justify-between mb-3">
             <div className="flex items-center gap-3">

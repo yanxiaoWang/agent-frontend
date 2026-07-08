@@ -1,17 +1,25 @@
 import { apiClient } from './axios';
-import { ChatDto, ApiResponse, PaginatedResponse, ChatMessage, AgentWorkflow, Plan, QuickAction } from '../types';
+import { ChatDto, ApiResponse, PaginatedResponse, ChatMessage, AgentWorkflow, Plan, QuickAction, ChatStreamEvent, ChatResponseData } from '../types';
+import { quickActionApi } from './quick-action';
+import { parseSSEStream } from '../utils/sse';
 
 export const agentApi = {
-  chat: async (dto: ChatDto): Promise<ApiResponse<{ content: string; sessionId: string; timestamp: Date; messageType?: string; card?: any }>> => {
+  /** 非流式聊天，作为流式失败时的降级兜底 */
+  chat: async (dto: ChatDto): Promise<ApiResponse<ChatResponseData>> => {
     const response = await apiClient.post('/agent/chat', dto);
     return response.data;
   },
 
+  /**
+   * SSE 流式聊天接口
+   * 解析 text/event-stream 格式，空行分隔事件，data 行 JSON 解析后回调 onMessage。
+   * signal 用于 AbortController 中断推理（用户手动停止或页面关闭）。
+   */
   chatStream: async (
-    dto: ChatDto, 
-    onMessage: (data: any) => void, 
-    onError?: (error: any) => void,
-    signal?: AbortSignal
+    dto: ChatDto,
+    onMessage: (data: ChatStreamEvent) => void,
+    onError?: (error: unknown) => void,
+    signal?: AbortSignal,
   ): Promise<void> => {
     try {
       const baseURL = apiClient.getInstance().defaults.baseURL || '';
@@ -40,72 +48,19 @@ export const agentApi = {
         throw new Error('No readable stream');
       }
 
-      const decoder = new TextDecoder();
-      let buffer = '';
-      let currentEventName: string | null = null;
-      let dataLines: string[] = [];
-
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n');
-        buffer = lines.pop() || '';
-
-        for (const line of lines) {
-          const trimmed = line.trimEnd();
-
-          if (trimmed === '') {
-            if (dataLines.length > 0) {
-              try {
-                const jsonStr = dataLines.join('\n');
-                const data = JSON.parse(jsonStr);
-                onMessage(data);
-              } catch (error) {
-                onError?.(error);
-              }
-              dataLines = [];
-              currentEventName = null;
-            }
-            continue;
-          }
-
-          if (trimmed.startsWith('event: ')) {
-            currentEventName = trimmed.substring(7).trim();
-            continue;
-          }
-
-          if (trimmed.startsWith('data: ')) {
-            dataLines.push(trimmed.substring(6));
-            continue;
-          }
-
-          if (trimmed.startsWith('id: ') || trimmed.startsWith('retry: ')) {
-            continue;
-          }
-        }
-      }
-
-      if (dataLines.length > 0) {
-        try {
-          const jsonStr = dataLines.join('\n');
-          const data = JSON.parse(jsonStr);
-          onMessage(data);
-        } catch (error) {
-          onError?.(error);
-        }
-      }
-    } catch (error: any) {
-      if (error.name !== 'AbortError') {
+      await parseSSEStream<ChatStreamEvent>(reader, { onMessage, onError });
+    } catch (error: unknown) {
+      if (error instanceof Error && error.name !== 'AbortError') {
         onError?.(error);
       }
       throw error;
     }
   },
 
-  getChatSessions: async (): Promise<ApiResponse<any[]>> => {
-    const response = await apiClient.get('/agent/sessions');
+  getChatSessions: async (storeId?: string): Promise<ApiResponse<any[]>> => {
+    const response = await apiClient.get('/agent/sessions', {
+      params: storeId ? { storeId } : undefined,
+    });
     return response.data;
   },
 
@@ -174,32 +129,9 @@ export const agentApi = {
     return response.data;
   },
 
-  getQuickActions: async (storeId?: string): Promise<ApiResponse<QuickAction[]>> => {
-    if (storeId) {
-      const response = await apiClient.get(`/quick-action/store/${storeId}`);
-      return response.data;
-    }
-    const response = await apiClient.get('/quick-action', { params: { page: 1, pageSize: 100 } });
-    return response.data;
-  },
-
-  createQuickAction: async (data: Omit<QuickAction, 'id' | 'createdAt' | 'updatedAt'>): Promise<ApiResponse<QuickAction>> => {
-    const response = await apiClient.post('/quick-action', data);
-    return response.data;
-  },
-
-  updateQuickAction: async (id: string, data: Partial<QuickAction>): Promise<ApiResponse<QuickAction>> => {
-    const response = await apiClient.put(`/quick-action/${id}`, data);
-    return response.data;
-  },
-
-  deleteQuickAction: async (id: string): Promise<ApiResponse<void>> => {
-    const response = await apiClient.delete(`/quick-action/${id}`);
-    return response.data;
-  },
-
-  executeQuickAction: async (key: string, storeId?: string, input?: Record<string, any>): Promise<ApiResponse<any>> => {
-    const response = await apiClient.post(`/quick-action/execute/${key}`, { storeId, input });
-    return response.data;
-  },
+  getQuickActions: (storeId?: string) => quickActionApi.getQuickActions(storeId),
+  createQuickAction: quickActionApi.createQuickAction,
+  updateQuickAction: quickActionApi.updateQuickAction,
+  deleteQuickAction: quickActionApi.deleteQuickAction,
+  executeQuickAction: quickActionApi.executeQuickAction,
 };

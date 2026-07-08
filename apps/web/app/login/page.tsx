@@ -56,9 +56,7 @@ export default function LoginPage() {
         
         login(userData, accessToken, refreshToken, stores);
         
-        setTimeout(() => {
-          window.location.href = '/dashboard';
-        }, 100);
+        router.push('/chat');
     } catch (err) {
       console.log('Login error:', err);
       setError('登录失败，请稍后重试');

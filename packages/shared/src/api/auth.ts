@@ -1,8 +1,8 @@
 import { apiClient } from './axios';
-import { LoginDto, RegisterDto, User, ApiResponse } from '../types';
+import { LoginDto, RegisterDto, User, ApiResponse, LoginResponse } from '../types';
 
 export const authApi = {
-  login: async (dto: LoginDto): Promise<ApiResponse<{ access_token: string; refresh_token: string; expiresIn: number; user: User }>> => {
+  login: async (dto: LoginDto): Promise<ApiResponse<LoginResponse>> => {
     const response = await apiClient.post('/auth/login', dto);
     return response.data;
   },

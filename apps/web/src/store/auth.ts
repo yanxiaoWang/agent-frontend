@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { User, Store } from '@agent/shared';
+import { useStoreStore } from './store';
 
 interface AuthState {
   user: User | null;
@@ -7,6 +8,7 @@ interface AuthState {
   refreshToken: string | null;
   isAuthenticated: boolean;
   stores: Store[];
+  /** stores 未传时保留已有门店列表（如 getProfile 刷新用户信息） */
   login: (user: User, accessToken: string, refreshToken: string, stores?: Store[]) => void;
   logout: () => void;
   setUser: (user: User) => void;
@@ -33,7 +35,11 @@ const removeStorageItem = (key: string): void => {
   }
 };
 
-export const useAuthStore = create<AuthState>((set) => ({
+const syncStoresToGlobal = (stores: Store[]) => {
+  useStoreStore.getState().loadStores(stores);
+};
+
+export const useAuthStore = create<AuthState>((set, get) => ({
   user: null,
   accessToken: null,
   refreshToken: null,
@@ -51,20 +57,27 @@ export const useAuthStore = create<AuthState>((set) => ({
       isAuthenticated: !!accessToken,
       stores,
     });
+    if (stores.length > 0) {
+      syncStoresToGlobal(stores);
+    }
   },
   
-  login: (user, accessToken, refreshToken, stores = []) => {
+  login: (user, accessToken, refreshToken, stores) => {
+    const nextStores = stores !== undefined ? stores : get().stores;
     setStorageItem('accessToken', accessToken);
     setStorageItem('refreshToken', refreshToken);
-    setStorageItem('stores', JSON.stringify(stores));
-    set({ user, accessToken, refreshToken, isAuthenticated: true, stores });
+    setStorageItem('stores', JSON.stringify(nextStores));
+    set({ user, accessToken, refreshToken, isAuthenticated: true, stores: nextStores });
+    syncStoresToGlobal(nextStores);
   },
   
   logout: () => {
     removeStorageItem('accessToken');
     removeStorageItem('refreshToken');
     removeStorageItem('stores');
+    localStorage.removeItem('currentStoreId');
     set({ user: null, accessToken: null, refreshToken: null, isAuthenticated: false, stores: [] });
+    useStoreStore.getState().loadStores([]);
   },
   
   setUser: (user) => set({ user }),
@@ -72,5 +85,6 @@ export const useAuthStore = create<AuthState>((set) => ({
   setStores: (stores) => {
     setStorageItem('stores', JSON.stringify(stores));
     set({ stores });
+    syncStoresToGlobal(stores);
   },
 }));

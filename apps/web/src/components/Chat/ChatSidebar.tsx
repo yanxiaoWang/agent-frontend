@@ -3,6 +3,7 @@ import { MessageCircle, Plus, Trash2, Search, MoreHorizontal } from 'lucide-reac
 import { useChatStore } from '@/src/store/chat';
 import { ChatSession } from '@/src/store/chat';
 
+/** 会话列表侧边栏，展示各会话的流式状态标记（生成中/已完成/已终止） */
 interface ChatSidebarProps {
   currentSessionId: string;
   onSelectSession: (sessionId: string) => void;
@@ -118,15 +119,21 @@ export default function ChatSidebar({
                         }`}>
                           {session.title}
                         </h3>
+                        {/* 流式状态标记：橙=生成中 | 绿=已完成 | 灰=已终止 */}
                         {session.status === 'generating' && (
-                          <span className="px-1.5 py-0.5 bg-purple-100 text-purple-600 text-xs rounded-full flex items-center gap-1">
-                            <span className="w-1.5 h-1.5 bg-purple-500 rounded-full animate-pulse" />
+                          <span className="px-1.5 py-0.5 bg-orange-100 text-orange-600 text-xs rounded-full flex items-center gap-1">
+                            <span className="w-1.5 h-1.5 bg-orange-500 rounded-full animate-pulse" />
                             生成中
                           </span>
                         )}
                         {session.status === 'completed' && (
                           <span className="px-1.5 py-0.5 bg-green-100 text-green-600 text-xs rounded-full">
                             已完成
+                          </span>
+                        )}
+                        {session.status === 'aborted' && (
+                          <span className="px-1.5 py-0.5 bg-gray-100 text-gray-500 text-xs rounded-full">
+                            已终止
                           </span>
                         )}
                       </div>

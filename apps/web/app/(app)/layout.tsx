@@ -6,6 +6,7 @@ import Sidebar from '@/src/components/Layout/Sidebar';
 import Header from '@/src/components/Layout/Header';
 import { useAuthStore } from '@/src/store/auth';
 import { useModeStore } from '@/src/store/mode';
+import { useChatStore } from '@/src/store/chat';
 import { authApi } from '@agent/shared';
 
 interface LayoutProps {
@@ -37,7 +38,7 @@ const MOCK_PROFILE = {
 export default function AppLayout({ children }: LayoutProps) {
   const router = useRouter();
   const pathname = usePathname();
-  const { isAuthenticated, login, initializeTokens, accessToken, refreshToken } = useAuthStore();
+  const { isAuthenticated, initializeTokens, accessToken } = useAuthStore();
   const { mode } = useModeStore();
   const [currentPage, setCurrentPage] = useState('dashboard');
   const [isInitialized, setIsInitialized] = useState(false);
@@ -63,16 +64,25 @@ export default function AppLayout({ children }: LayoutProps) {
     if (!isInitialized || !isAuthenticated || !accessToken) return;
 
     authApi.getProfile().then((response) => {
-      if (response.success) {
-        login(response.data, accessToken, refreshToken || '');
-      } else {
-        login(MOCK_PROFILE, accessToken, refreshToken || '');
-      }
+      const profile = response.success ? response.data : MOCK_PROFILE;
+      // 仅刷新用户信息，保留登录时写入的 stores
+      useAuthStore.getState().setUser(profile);
     }).catch(() => {
       console.log('getProfile failed, using mock user');
-      login(MOCK_PROFILE, accessToken, refreshToken || '');
+      useAuthStore.getState().setUser(MOCK_PROFILE);
     });
-  }, [isInitialized, isAuthenticated, accessToken, refreshToken, login]);
+  }, [isInitialized, isAuthenticated, accessToken]);
+
+  // 页面关闭时终止所有进行中的流式生成
+  useEffect(() => {
+    const handleBeforeUnload = () => {
+      useChatStore.getState().stopAllSessionStreams();
+    };
+    window.addEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+    };
+  }, []);
 
   const handleNavigate = (page: string) => {
     setCurrentPage(page);
@@ -91,11 +101,11 @@ export default function AppLayout({ children }: LayoutProps) {
 
   if (mode === 'ai') {
     return (
-      <div className="min-h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50">
+      <div className="h-screen bg-gradient-to-br from-blue-50 via-white to-purple-50 flex flex-col">
         {/* <Sidebar currentPage={currentPage} onNavigate={handleNavigate} /> */}
-        <div>
+        <div className="flex flex-col flex-1">
           <Header />
-          <main >
+          <main className="flex-1">
             {children}
           </main>
         </div>
@@ -104,11 +114,11 @@ export default function AppLayout({ children }: LayoutProps) {
   }
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-gray-50 flex">
       <Sidebar currentPage={currentPage} onNavigate={handleNavigate} />
-      <div className="ml-64">
+      <div className="ml-64 flex flex-1 flex-col h-full">
         <Header title={config.title} subtitle={config.subtitle} />
-        <main className="p-6 min-h-[calc(100vh-140px)]">
+        <main className="p-6 flex-1 h-full">
           {children}
         </main>
       </div>

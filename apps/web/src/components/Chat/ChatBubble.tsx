@@ -1,8 +1,7 @@
-import { ChatMessage } from '@agent/shared';
-import { formatTime } from '@agent/shared';
+import { ChatMessage, formatTime } from '@agent/shared';
 import { User, Bot } from 'lucide-react';
-import StorePerformanceCard from './StorePerformanceCard';
 import MarkdownRenderer from './MarkdownRenderer';
+import CardRenderer from './CardRenderer';
 
 interface ChatBubbleProps {
   message: ChatMessage;
@@ -10,16 +9,21 @@ interface ChatBubbleProps {
 
 export default function ChatBubble({ message }: ChatBubbleProps) {
   const isUser = message.role === 'user';
-  const isCardMessage = message.messageType === 'card' && message.card;
+  const hasCard = !isUser && message.card;
 
-  if (!isUser && isCardMessage && message.card?.type === 'store_performance' && message.card.storePerformance) {
+  if (!isUser && hasCard) {
     return (
       <div className="flex gap-3">
         <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 bg-gray-200">
           <Bot className="w-4 h-4 text-gray-600" />
         </div>
         <div className="max-w-[85%]">
-          <StorePerformanceCard data={message.card.storePerformance} />
+          {message.content && (
+            <div className="px-4 py-3 bg-white rounded-2xl rounded-tl-sm border border-gray-100 shadow-sm mb-3">
+              <MarkdownRenderer content={message.content} />
+            </div>
+          )}
+          <CardRenderer card={message.card!} />
           <p className="text-xs text-gray-400 mt-2">
             {formatTime(message.timestamp)}
           </p>
@@ -39,11 +43,11 @@ export default function ChatBubble({ message }: ChatBubbleProps) {
           <Bot className="w-4 h-4 text-gray-600" />
         )}
       </div>
-      
+
       <div className={`max-w-[70%] ${isUser ? 'items-end' : 'items-start'}`}>
         <div className={`px-4 py-3 rounded-2xl ${
-          isUser 
-            ? 'bg-primary-500 text-white rounded-tr-sm' 
+          isUser
+            ? 'bg-primary-500 text-white rounded-tr-sm'
             : 'bg-white text-gray-800 rounded-tl-sm border border-gray-100 shadow-sm'
         }`}>
           {isUser ? (

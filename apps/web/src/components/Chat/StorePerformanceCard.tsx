@@ -6,9 +6,15 @@ interface StorePerformanceCardProps {
 }
 
 export default function StorePerformanceCard({ data }: StorePerformanceCardProps) {
-  const formatCurrency = (value: number) => {
-    return value.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const formatCurrency = (value: number | undefined | null) => {
+    return Number(value ?? 0).toLocaleString('zh-CN', {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    });
   };
+
+  const ordersTrend = data.ordersTrend ?? 0;
+  const revenueTrend = data.revenueTrend ?? 0;
 
   return (
     <div className="bg-white rounded-xl border border-gray-100 shadow-sm overflow-hidden">
@@ -28,9 +34,9 @@ export default function StorePerformanceCard({ data }: StorePerformanceCardProps
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold text-gray-800">{data.totalOrders}</span>
-              <span className={`text-xs flex items-center ${data.ordersTrend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                {data.ordersTrend >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                {Math.abs(data.ordersTrend)}%
+              <span className={`text-xs flex items-center ${ordersTrend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                {ordersTrend >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                {Math.abs(ordersTrend)}%
               </span>
             </div>
           </div>
@@ -42,9 +48,9 @@ export default function StorePerformanceCard({ data }: StorePerformanceCardProps
             </div>
             <div className="flex items-baseline gap-2">
               <span className="text-xl font-bold text-gray-800">¥{formatCurrency(data.totalRevenue)}</span>
-              <span className={`text-xs flex items-center ${data.revenueTrend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
-                {data.revenueTrend >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
-                {Math.abs(data.revenueTrend)}%
+              <span className={`text-xs flex items-center ${revenueTrend >= 0 ? 'text-green-600' : 'text-red-600'}`}>
+                {revenueTrend >= 0 ? <TrendingUp className="w-3 h-3" /> : <TrendingDown className="w-3 h-3" />}
+                {Math.abs(revenueTrend)}%
               </span>
             </div>
           </div>

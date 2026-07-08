@@ -2,7 +2,10 @@ import { useState } from 'react';
 import { Bell, User, Zap, ChevronDown, Store } from 'lucide-react';
 import { useAuthStore } from '@/src/store/auth';
 import { useStoreStore } from '@/src/store/store';
+import { useChatStore } from '@/src/store/chat';
+import { useKnowledgeStore } from '@/src/store/knowledge';
 import { useModeStore } from '@/src/store/mode';
+import { buildTenantScope } from '@agent/shared';
 import { Store as StoreType } from '@agent/shared';
 
 interface HeaderProps {
@@ -19,6 +22,11 @@ export default function Header({ title, subtitle, showModeSwitch = true }: Heade
 
   const handleSwitchStore = (store: StoreType) => {
     switchStore(store);
+    useChatStore.getState().setScopeStoreId(store.id);
+    const userId = useAuthStore.getState().user?.id;
+    if (userId) {
+      useKnowledgeStore.getState().setScope(buildTenantScope(userId, store.id));
+    }
     setShowStoreDropdown(false);
   };
 

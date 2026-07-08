@@ -1,14 +1,18 @@
 'use client';
 
+import { useMemo } from 'react';
 import { Bot, ThumbsUp, MessageCircle } from 'lucide-react';
 import ToolCallStatusCard from './ToolCallStatusCard';
 import { ChatMessage, ThinkingData } from '@agent/shared';
 import MarkdownRenderer from './MarkdownRenderer';
 import ThinkingProcess from './ThinkingProcess';
+import CardRenderer from './CardRenderer';
 
 interface ChatMessageItemProps {
   message: ChatMessage;
+  /** 是否为当前正在流式生成的 AI 消息 */
   isStreaming?: boolean;
+  /** 流式过程中的实时内容（来自 sessionStreamMap.rawBuffer） */
   streamingContent?: string;
   onSend?: (message: string) => void;
   isLast?: boolean;
@@ -18,6 +22,27 @@ interface ChatMessageItemProps {
 export default function ChatMessageItem({ message, isStreaming, streamingContent, onSend, isLast, thinkingProcess }: ChatMessageItemProps) {
   const displayContent = isStreaming ? streamingContent : message.content;
   
+  const memoizedContent = useMemo(() => {
+    if (!displayContent) return null;
+    
+    if (message.role === 'assistant') {
+      return <MarkdownRenderer content={displayContent} />;
+    }
+    
+    return (
+      <p className="text-sm whitespace-pre-wrap leading-relaxed">
+        {displayContent || (message.status && message.status !== 'completed' && message.status !== 'failed' ? '正在分析中...' : '')}
+      </p>
+    );
+  }, [displayContent, message.role]);
+
+  const formattedTime = useMemo(() => {
+    if (message.timestamp instanceof Date) {
+      return message.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
+    }
+    return '刚刚';
+  }, [message.timestamp]);
+
   return (
     <div className="space-y-4">
       <div className={`flex gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
@@ -47,7 +72,7 @@ export default function ChatMessageItem({ message, isStreaming, streamingContent
             )}
 
             {message.role === 'assistant' && displayContent ? (
-              <MarkdownRenderer content={displayContent} />
+              memoizedContent
             ) : (
               <p className="text-sm whitespace-pre-wrap leading-relaxed">
                 {displayContent || (message.status && message.status !== 'completed' && message.status !== 'failed' ? '正在分析中...' : '')}
@@ -56,10 +81,7 @@ export default function ChatMessageItem({ message, isStreaming, streamingContent
           </div>
           <div className={`flex items-center gap-2 mt-1 ${message.role === 'user' ? 'justify-end' : 'justify-start'}`}>
             <span className="text-xs text-gray-400">
-              {message.timestamp instanceof Date ? 
-                message.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : 
-                '刚刚'
-              }
+              {formattedTime}
             </span>
             {message.role !== 'user' && (
               <div className="flex items-center gap-1">
@@ -75,38 +97,13 @@ export default function ChatMessageItem({ message, isStreaming, streamingContent
         </div>
       </div>
 
-      {message.role === 'assistant' && message.messageType === 'card' && message.card?.type === 'store_performance' && message.card.storePerformance && (
+      {message.role === 'assistant' && message.card && (
         <div className="px-11">
-          <div className="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-            <div className="bg-gradient-to-r from-purple-600 via-purple-500 to-pink-500 px-5 py-3">
-              <div className="flex items-center justify-between">
-                <h3 className="text-white font-medium">📊 经营数据分析</h3>
-                <span className="text-white/80 text-sm">{message.card.storePerformance.date}</span>
-              </div>
-            </div>
-            <div className="p-4 grid grid-cols-2 gap-4">
-              <div className="bg-blue-50 rounded-xl p-3">
-                <p className="text-xs text-blue-600 mb-1">订单总数</p>
-                <p className="text-xl font-bold text-gray-800">{message.card.storePerformance.totalOrders}</p>
-              </div>
-              <div className="bg-green-50 rounded-xl p-3">
-                <p className="text-xs text-green-600 mb-1">总收入</p>
-                <p className="text-xl font-bold text-gray-800">¥{message.card.storePerformance.totalRevenue.toLocaleString()}</p>
-              </div>
-              <div className="bg-orange-50 rounded-xl p-3">
-                <p className="text-xs text-orange-600 mb-1">入住率</p>
-                <p className="text-xl font-bold text-gray-800">86%</p>
-              </div>
-              <div className="bg-purple-50 rounded-xl p-3">
-                <p className="text-xs text-purple-600 mb-1">待处理差评</p>
-                <p className="text-xl font-bold text-gray-800">3</p>
-              </div>
-            </div>
-          </div>
+          <CardRenderer card={message.card} />
         </div>
       )}
 
-      {message.role === 'assistant' && isLast && onSend && !isStreaming && (
+      {/* {message.role === 'assistant' && isLast && onSend && !isStreaming && (
         <div className="px-11">
           <div className="bg-white rounded-xl p-3 shadow-sm border border-gray-100">
             <div className="text-xs text-gray-400 mb-2">猜你想问</div>
@@ -123,7 +120,7 @@ export default function ChatMessageItem({ message, isStreaming, streamingContent
             </div>
           </div>
         </div>
-      )}
+      )} */}
     </div>
   );
 }

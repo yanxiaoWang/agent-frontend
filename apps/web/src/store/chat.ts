@@ -1,6 +1,25 @@
 import { create } from 'zustand';
-import { ChatMessage } from '@agent/shared';
+import {
+  ChatMessage,
+  ThinkingData,
+  DataSourceCallData,
+  ChatStreamEvent,
+  BusinessCard,
+  MessageType,
+  normalizeBusinessCard,
+} from '@agent/shared';
 import { agentApi } from '@agent/shared';
+
+/**
+ * Chat Store — 多会话流式聊天状态管理
+ *
+ * 核心设计：每个会话拥有独立的流式上下文（sessionStreamMap），
+ * 切换会话仅改变 UI 渲染目标，后台流式生成不受影响。
+ *
+ * 生命周期：startSessionStream → appendStreamChunk → finishSessionStream
+ *           手动中断：stopSessionStream
+ *           页面关闭：stopAllSessionStreams
+ */
 
 const MAX_CONTEXT_TOKENS = 8000;
 const TOKEN_PER_CHAR = 0.3;
@@ -19,65 +38,291 @@ const calculateContextTokens = (messages: ChatMessage[]): number => {
   }, 0);
 };
 
+/** 会话流式状态：idle 空闲 | generating 生成中 | completed 刚完成 | aborted 已终止 */
+export type SessionStreamStatus = 'idle' | 'generating' | 'completed' | 'aborted';
+
+/** 单个会话的流式运行时状态，与 UI 渲染解耦，切换会话时不销毁 */
+export interface SessionStreamState {
+  isStreaming: boolean;
+  /** 分片累积缓冲区，实时追加后端 SSE chunk */
+  rawBuffer: string;
+  abortController: AbortController;
+  /** 占位 AI 消息在 messages 数组中的下标 */
+  assistantMessageIndex: number;
+}
+
 export interface ChatSession {
   id: string;
   title: string;
   lastMessage: string;
   timestamp: Date;
+  storeId?: string;
   messages: ChatMessage[];
-  status: 'idle' | 'generating' | 'completed';
+  status: SessionStreamStatus;
+  thinkingProcess: ThinkingData[];
+  dataSourceCalls: DataSourceCallData[];
+  workflowProgress: {
+    stepIndex: number;
+    stepName: string;
+    status: 'starting' | 'executing' | 'completed' | 'failed';
+    totalSteps: number;
+  } | null;
 }
 
 interface ChatState {
   sessions: ChatSession[];
   currentSessionId: string;
-  isLoading: boolean;
+  /** 当前聊天数据隔离的门店 ID */
+  scopeStoreId?: string;
+  /** 已加载会话列表对应的门店，null 表示尚未加载 */
+  sessionsLoadedForStore: string | null;
   isLoadingSessions: boolean;
   hasInitialized: boolean;
   contextUsage: number;
   contextWarning: boolean;
-  streamingControllers: Map<string, AbortController>;
-  
-  addMessage: (message: ChatMessage) => void;
-  setMessages: (messages: ChatMessage[]) => void;
-  updateMessageStatus: (messageIndex: number, status: ChatMessage['status']) => void;
-  updateMessageToolCalls: (messageIndex: number, toolCalls: ChatMessage['toolCalls']) => void;
-  updateMessageContent: (messageIndex: number, content: string) => void;
-  createSession: () => Promise<string>;
+  /** 会话 ID → 流式运行时状态，支持多会话并发生成 */
+  sessionStreamMap: Map<string, SessionStreamState>;
+  /** 会话历史消息加载状态，防止重复请求 /agent/history/:id */
+  sessionMessagesLoadState: Record<string, 'idle' | 'loading' | 'loaded'>;
+
+  addMessage: (message: ChatMessage, sessionId?: string) => void;
+  setMessages: (messages: ChatMessage[], sessionId?: string) => void;
+  updateMessageStatus: (messageIndex: number, status: ChatMessage['status'], sessionId?: string) => void;
+  updateMessageToolCalls: (messageIndex: number, toolCalls: ChatMessage['toolCalls'], sessionId?: string) => void;
+  updateMessageContent: (messageIndex: number, content: string, sessionId?: string) => void;
+  updateMessageCard: (messageIndex: number, card: BusinessCard, sessionId?: string) => void;
+  updateMessageType: (messageIndex: number, messageType: MessageType, sessionId?: string) => void;
+  createSession: (storeId?: string) => Promise<string>;
+  setScopeStoreId: (storeId?: string) => void;
   switchSession: (sessionId: string) => void;
   deleteSession: (sessionId: string) => Promise<void>;
   updateSessionTitle: (sessionId: string, title: string) => Promise<void>;
-  setLoading: (loading: boolean) => void;
   clearCurrentMessages: () => void;
   getCurrentSession: () => ChatSession | undefined;
-  loadSessions: () => Promise<void>;
+  loadSessions: (storeId?: string) => Promise<void>;
   loadSessionMessages: (sessionId: string) => Promise<void>;
   getEffectiveMessages: () => ChatMessage[];
   compressContext: () => void;
-  updateSessionStatus: (sessionId: string, status: 'idle' | 'generating' | 'completed') => void;
-  setStreamingController: (sessionId: string, controller: AbortController) => void;
-  removeStreamingController: (sessionId: string) => void;
+  updateSessionStatus: (sessionId: string, status: SessionStreamStatus) => void;
+  updateThinkingProcess: (sessionId: string, thinkingData: ThinkingData) => void;
+  setWorkflowProgress: (sessionId: string, progress: ChatSession['workflowProgress']) => void;
+  updateDataSourceCall: (sessionId: string, callData: DataSourceCallData) => void;
+  clearStreamingState: (sessionId: string) => void;
+
+  startSessionStream: (sessionId: string, assistantMessageIndex: number) => AbortController;
+  appendStreamChunk: (sessionId: string, chunk: string) => void;
+  handleStreamEvent: (sessionId: string, data: ChatStreamEvent) => void;
+  finishSessionStream: (sessionId: string) => void;
+  stopSessionStream: (sessionId: string) => void;
+  stopAllSessionStreams: () => void;
+  isSessionStreaming: (sessionId: string) => boolean;
 }
 
 export const useChatStore = create<ChatState>((set, get) => ({
   sessions: [],
   currentSessionId: '',
-  isLoading: false,
+  scopeStoreId: undefined,
+  sessionsLoadedForStore: null,
   isLoadingSessions: false,
   hasInitialized: false,
   contextUsage: 0,
   contextWarning: false,
-  streamingControllers: new Map(),
-  
-  addMessage: (message) => set((state) => {
+  sessionStreamMap: new Map(),
+  sessionMessagesLoadState: {},
+
+  /** 阶段 1：开启流式，创建 AbortController 并清空缓冲区 */
+  startSessionStream: (sessionId, assistantMessageIndex) => {
+    const abortController = new AbortController();
+    set((state) => {
+      const newMap = new Map(state.sessionStreamMap);
+      newMap.set(sessionId, {
+        isStreaming: true,
+        rawBuffer: '',
+        abortController,
+        assistantMessageIndex,
+      });
+      return { sessionStreamMap: newMap };
+    });
+    get().updateSessionStatus(sessionId, 'generating');
+    return abortController;
+  },
+
+  /** 追加文本分片到 rawBuffer，同步更新该会话的临时 AI 消息 */
+  appendStreamChunk: (sessionId, chunk) => {
+    const stream = get().sessionStreamMap.get(sessionId);
+    if (!stream) return;
+
+    const newBuffer = stream.rawBuffer + chunk;
+    set((state) => {
+      const newMap = new Map(state.sessionStreamMap);
+      const current = newMap.get(sessionId);
+      if (current) {
+        newMap.set(sessionId, { ...current, rawBuffer: newBuffer });
+      }
+      return { sessionStreamMap: newMap };
+    });
+    get().updateMessageContent(stream.assistantMessageIndex, newBuffer, sessionId);
+  },
+
+  /** 分发 SSE 事件到对应会话的状态字段，兼容 payload 包装和扁平两种格式 */
+  handleStreamEvent: (sessionId, data) => {
+    const payload = ('payload' in data && data.payload) ? data.payload : data;
+
+    switch (data.type) {
+      case 'workflow_progress': {
+        const progress = ('progress' in data && data.progress) || payload;
+        get().setWorkflowProgress(sessionId, progress as ChatSession['workflowProgress']);
+        break;
+      }
+      case 'thinking':
+        get().updateThinkingProcess(sessionId, payload as ThinkingData);
+        break;
+      case 'data_source_call':
+        get().updateDataSourceCall(sessionId, payload as DataSourceCallData);
+        break;
+      case 'end':
+        get().setWorkflowProgress(sessionId, null);
+        break;
+      case 'text': {
+        const content = ('content' in data && data.content)
+          || (typeof payload === 'object' && payload && 'content' in payload ? (payload as { content?: string }).content : undefined);
+        if (content) {
+          get().appendStreamChunk(sessionId, content);
+        }
+        break;
+      }
+      case 'metadata': {
+        const stream = get().sessionStreamMap.get(sessionId);
+        if (stream && 'messageType' in data && data.messageType) {
+          get().updateMessageType(stream.assistantMessageIndex, data.messageType, sessionId);
+        }
+        break;
+      }
+      case 'card': {
+        const stream = get().sessionStreamMap.get(sessionId);
+        const rawCard = ('card' in data && data.card)
+          || (typeof payload === 'object' && payload && 'card' in payload
+            ? (payload as { card?: unknown }).card
+            : undefined);
+        const card = normalizeBusinessCard(rawCard);
+        if (stream && card) {
+          get().updateMessageCard(stream.assistantMessageIndex, card, sessionId);
+          get().updateMessageType(stream.assistantMessageIndex, 'mixed', sessionId);
+        }
+        break;
+      }
+      case 'error':
+        console.error('Stream error event:', ('error' in data && data.error) || payload);
+        break;
+    }
+  },
+
+  /** 阶段 3：流读取完成，将内容写入永久历史并标记 completed */
+  finishSessionStream: (sessionId) => {
+    const stream = get().sessionStreamMap.get(sessionId);
+    if (!stream) return;
+
+    if (stream.rawBuffer) {
+      get().updateMessageContent(stream.assistantMessageIndex, stream.rawBuffer, sessionId);
+    }
+
+    set((state) => {
+      const newMap = new Map(state.sessionStreamMap);
+      newMap.delete(sessionId);
+      return { sessionStreamMap: newMap };
+    });
+    get().updateSessionStatus(sessionId, 'completed');
+  },
+
+  /** 阶段 4：手动停止生成，abort 后端推理并标记 aborted */
+  stopSessionStream: (sessionId) => {
+    const stream = get().sessionStreamMap.get(sessionId);
+    if (!stream) return;
+
+    stream.abortController.abort();
+    get().updateMessageStatus(stream.assistantMessageIndex, 'failed', sessionId);
+    get().setWorkflowProgress(sessionId, null);
+
+    set((state) => {
+      const newMap = new Map(state.sessionStreamMap);
+      newMap.delete(sessionId);
+      return { sessionStreamMap: newMap };
+    });
+    get().updateSessionStatus(sessionId, 'aborted');
+  },
+
+  /** 页面完全关闭时批量终止所有进行中的流 */
+  stopAllSessionStreams: () => {
+    const sessionIds = Array.from(get().sessionStreamMap.keys());
+    sessionIds.forEach((sessionId) => {
+      get().stopSessionStream(sessionId);
+    });
+  },
+
+  isSessionStreaming: (sessionId) => {
+    return get().sessionStreamMap.has(sessionId);
+  },
+
+  updateThinkingProcess: (sessionId, thinkingData) => set((state) => ({
+    sessions: state.sessions.map((session) => {
+      if (session.id === sessionId) {
+        return {
+          ...session,
+          thinkingProcess: [...session.thinkingProcess, thinkingData],
+        };
+      }
+      return session;
+    }),
+  })),
+
+  setWorkflowProgress: (sessionId, progress) => set((state) => ({
+    sessions: state.sessions.map((session) => {
+      if (session.id === sessionId) {
+        return { ...session, workflowProgress: progress };
+      }
+      return session;
+    }),
+  })),
+
+  updateDataSourceCall: (sessionId, callData) => set((state) => ({
+    sessions: state.sessions.map((session) => {
+      if (session.id === sessionId) {
+        const existingIndex = session.dataSourceCalls.findIndex((c) => c.callId === callData.callId);
+        if (existingIndex >= 0) {
+          const updatedCalls = [...session.dataSourceCalls];
+          updatedCalls[existingIndex] = callData;
+          return { ...session, dataSourceCalls: updatedCalls };
+        }
+        return { ...session, dataSourceCalls: [...session.dataSourceCalls, callData] };
+      }
+      return session;
+    }),
+  })),
+
+  clearStreamingState: (sessionId) => set((state) => ({
+    sessions: state.sessions.map((session) => {
+      if (session.id === sessionId) {
+        return {
+          ...session,
+          thinkingProcess: [],
+          dataSourceCalls: [],
+          workflowProgress: null,
+        };
+      }
+      return session;
+    }),
+  })),
+
+  addMessage: (message, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
     const sessions = state.sessions.map((session) => {
-      if (session.id === state.currentSessionId) {
+      if (session.id === targetSessionId) {
         const updatedMessages = [...session.messages, message];
         const lastMessage = message.content.slice(0, 50) + (message.content.length > 50 ? '...' : '');
-        const title = session.messages.length === 0 
+        const title = session.messages.length === 0
           ? message.content.slice(0, 20) + (message.content.length > 20 ? '...' : '')
           : session.title;
-        
+
         return {
           ...session,
           messages: updatedMessages,
@@ -88,27 +333,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return session;
     });
-    
-    const currentSession = sessions.find(s => s.id === state.currentSessionId);
+
+    const currentSession = sessions.find((s) => s.id === state.currentSessionId);
     const contextTokens = currentSession ? calculateContextTokens(currentSession.messages) : 0;
-    
-    return { 
+
+    return {
       sessions,
       contextUsage: contextTokens,
-      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8
+      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
     };
   }),
-  
-  setMessages: (messages) => set((state) => {
+
+  setMessages: (messages, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
     const sessions = state.sessions.map((session) => {
-      if (session.id === state.currentSessionId) {
-        const lastMessage = messages.length > 0 
+      if (session.id === targetSessionId) {
+        const lastMessage = messages.length > 0
           ? messages[messages.length - 1].content.slice(0, 50) + (messages[messages.length - 1].content.length > 50 ? '...' : '')
           : '';
-        const title = messages.length > 0 
+        const title = messages.length > 0
           ? messages[0].content.slice(0, 20) + (messages[0].content.length > 20 ? '...' : '')
           : session.title;
-        
+
         return {
           ...session,
           messages,
@@ -119,126 +365,181 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return session;
     });
-    
-    const currentSession = sessions.find(s => s.id === state.currentSessionId);
+
+    const currentSession = sessions.find((s) => s.id === state.currentSessionId);
     const contextTokens = currentSession ? calculateContextTokens(currentSession.messages) : 0;
-    
-    return { 
+
+    return {
       sessions,
       contextUsage: contextTokens,
-      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8
+      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
     };
   }),
-  
-  createSession: async () => {
+
+  createSession: async (storeId?: string) => {
+    const resolvedStoreId = storeId ?? get().scopeStoreId;
+
     try {
-      const response = await agentApi.createChatSession();
+      const response = await agentApi.createChatSession(resolvedStoreId);
       if (response.success && response.data) {
         const newSession: ChatSession = {
           id: response.data.sessionId,
           title: response.data.title,
           lastMessage: '',
           timestamp: new Date(response.data.createdAt),
+          storeId: resolvedStoreId,
           messages: [],
           status: 'idle',
+          thinkingProcess: [],
+          dataSourceCalls: [],
+          workflowProgress: null,
         };
-        
+
         set((state) => ({
           sessions: [newSession, ...state.sessions],
           currentSessionId: newSession.id,
           contextUsage: 0,
           contextWarning: false,
         }));
-        
+
         return newSession.id;
       }
     } catch (error) {
       console.error('Failed to create chat session:', error);
     }
-    
+
     const newId = `session-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
     const newSession: ChatSession = {
       id: newId,
       title: '新对话',
       lastMessage: '',
       timestamp: new Date(),
+      storeId: resolvedStoreId,
       messages: [],
       status: 'idle',
+      thinkingProcess: [],
+      dataSourceCalls: [],
+      workflowProgress: null,
     };
-    
+
     set((state) => ({
       sessions: [newSession, ...state.sessions],
       currentSessionId: newId,
       contextUsage: 0,
       contextWarning: false,
+      sessionMessagesLoadState: { ...state.sessionMessagesLoadState, [newId]: 'loaded' },
     }));
-    
+
     return newId;
   },
-  
+
+  /** 切换门店作用域：清空当前门店会话列表并重新加载 */
+  setScopeStoreId: (storeId?: string) => {
+    const loadKey = storeId ?? '';
+    const state = get();
+
+    // 仅当该门店数据已加载完成时才跳过，避免初始 undefined === undefined 误判
+    if (state.hasInitialized && state.scopeStoreId === storeId && state.sessionsLoadedForStore === loadKey) {
+      return;
+    }
+
+    set({
+      scopeStoreId: storeId,
+      sessions: [],
+      currentSessionId: '',
+      sessionsLoadedForStore: null,
+      hasInitialized: false,
+      sessionMessagesLoadState: {},
+    });
+
+    get().loadSessions(storeId);
+  },
+
+  /**
+   * 阶段 2：切换活跃会话，仅改变 UI 渲染目标。
+   * 不中断后台流式任务；进入会话时清除 completed/aborted 侧边栏标记。
+   */
   switchSession: (sessionId) => {
     const state = get();
-    const session = state.sessions.find(s => s.id === sessionId);
+    const session = state.sessions.find((s) => s.id === sessionId);
     const contextTokens = session ? calculateContextTokens(session.messages) : 0;
-    
-    set({ 
+
+    const sessions = state.sessions.map((s) => {
+      if (s.id === sessionId && (s.status === 'completed' || s.status === 'aborted')) {
+        return { ...s, status: 'idle' as const };
+      }
+      return s;
+    });
+
+    set({
+      sessions,
       currentSessionId: sessionId,
       contextUsage: contextTokens,
-      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8
+      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
     });
+
+    get().loadSessionMessages(sessionId);
   },
-  
+
   deleteSession: async (sessionId) => {
-    const controller = get().streamingControllers.get(sessionId);
-    controller?.abort();
-    
+    get().stopSessionStream(sessionId);
+
     try {
       await agentApi.deleteChatSession(sessionId);
     } catch (error) {
       console.error('Failed to delete chat session:', error);
     }
-    
+
     set((state) => {
       const sessions = state.sessions.filter((s) => s.id !== sessionId);
       let newCurrentId = state.currentSessionId;
-      
+
       if (state.currentSessionId === sessionId) {
         newCurrentId = sessions.length > 0 ? sessions[0].id : '';
       }
-      
-      const newSession = sessions.find(s => s.id === newCurrentId);
+
+      const newSession = sessions.find((s) => s.id === newCurrentId);
       const contextTokens = newSession ? calculateContextTokens(newSession.messages) : 0;
-      
-      const newControllers = new Map(state.streamingControllers);
-      newControllers.delete(sessionId);
-      
-      return { 
-        sessions, 
+
+      const newStreamMap = new Map(state.sessionStreamMap);
+      newStreamMap.delete(sessionId);
+
+      const { [sessionId]: _removed, ...restLoadState } = state.sessionMessagesLoadState;
+
+      return {
+        sessions,
         currentSessionId: newCurrentId,
         contextUsage: contextTokens,
         contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
-        streamingControllers: newControllers,
+        sessionStreamMap: newStreamMap,
+        sessionMessagesLoadState: restLoadState,
       };
     });
+
+    const nextId = get().currentSessionId;
+    if (nextId) {
+      get().loadSessionMessages(nextId);
+    }
   },
-  
+
   updateSessionTitle: async (sessionId, title) => {
     try {
       await agentApi.updateChatSession(sessionId, { title });
     } catch (error) {
       console.error('Failed to update chat session title:', error);
     }
-    
+
     set((state) => ({
-      sessions: state.sessions.map((session) => 
+      sessions: state.sessions.map((session) =>
         session.id === sessionId ? { ...session, title } : session
       ),
     }));
   },
-  
-  updateMessageStatus: (messageIndex, status) => set((state) => {
+
+  updateMessageStatus: (messageIndex, status, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
     const sessions = state.sessions.map((session) => {
-      if (session.id === state.currentSessionId) {
+      if (session.id === targetSessionId) {
         const updatedMessages = [...session.messages];
         if (updatedMessages[messageIndex]) {
           updatedMessages[messageIndex] = {
@@ -252,10 +553,11 @@ export const useChatStore = create<ChatState>((set, get) => ({
     });
     return { sessions };
   }),
-  
-  updateMessageToolCalls: (messageIndex, toolCalls) => set((state) => {
+
+  updateMessageToolCalls: (messageIndex, toolCalls, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
     const sessions = state.sessions.map((session) => {
-      if (session.id === state.currentSessionId) {
+      if (session.id === targetSessionId) {
         const updatedMessages = [...session.messages];
         if (updatedMessages[messageIndex]) {
           updatedMessages[messageIndex] = {
@@ -267,20 +569,21 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return session;
     });
-    
-    const currentSession = sessions.find(s => s.id === state.currentSessionId);
+
+    const currentSession = sessions.find((s) => s.id === state.currentSessionId);
     const contextTokens = currentSession ? calculateContextTokens(currentSession.messages) : 0;
-    
-    return { 
+
+    return {
       sessions,
       contextUsage: contextTokens,
-      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8
+      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
     };
   }),
-  
-  updateMessageContent: (messageIndex, content) => set((state) => {
+
+  updateMessageContent: (messageIndex, content, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
     const sessions = state.sessions.map((session) => {
-      if (session.id === state.currentSessionId) {
+      if (session.id === targetSessionId) {
         const updatedMessages = [...session.messages];
         if (updatedMessages[messageIndex]) {
           updatedMessages[messageIndex] = {
@@ -288,23 +591,58 @@ export const useChatStore = create<ChatState>((set, get) => ({
             content,
           };
         }
+        const lastMessage = content.slice(0, 50) + (content.length > 50 ? '...' : '');
+        return { ...session, messages: updatedMessages, lastMessage };
+      }
+      return session;
+    });
+
+    const currentSession = sessions.find((s) => s.id === state.currentSessionId);
+    const contextTokens = currentSession ? calculateContextTokens(currentSession.messages) : 0;
+
+    return {
+      sessions,
+      contextUsage: contextTokens,
+      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
+    };
+  }),
+
+  updateMessageCard: (messageIndex, card, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
+    const sessions = state.sessions.map((session) => {
+      if (session.id === targetSessionId) {
+        const updatedMessages = [...session.messages];
+        if (updatedMessages[messageIndex]) {
+          updatedMessages[messageIndex] = {
+            ...updatedMessages[messageIndex],
+            card,
+          };
+        }
         return { ...session, messages: updatedMessages };
       }
       return session;
     });
-    
-    const currentSession = sessions.find(s => s.id === state.currentSessionId);
-    const contextTokens = currentSession ? calculateContextTokens(currentSession.messages) : 0;
-    
-    return { 
-      sessions,
-      contextUsage: contextTokens,
-      contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8
-    };
+    return { sessions };
   }),
-  
-  setLoading: (loading) => set({ isLoading: loading }),
-  
+
+  updateMessageType: (messageIndex, messageType, sessionId) => set((state) => {
+    const targetSessionId = sessionId || state.currentSessionId;
+    const sessions = state.sessions.map((session) => {
+      if (session.id === targetSessionId) {
+        const updatedMessages = [...session.messages];
+        if (updatedMessages[messageIndex]) {
+          updatedMessages[messageIndex] = {
+            ...updatedMessages[messageIndex],
+            messageType,
+          };
+        }
+        return { ...session, messages: updatedMessages };
+      }
+      return session;
+    });
+    return { sessions };
+  }),
+
   clearCurrentMessages: () => set((state) => {
     const sessions = state.sessions.map((session) => {
       if (session.id === state.currentSessionId) {
@@ -316,34 +654,34 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return session;
     });
-    
-    return { 
+
+    return {
       sessions,
       contextUsage: 0,
       contextWarning: false,
     };
   }),
-  
+
   getCurrentSession: () => {
     const state = get();
     return state.sessions.find((s) => s.id === state.currentSessionId);
   },
-  
+
   getEffectiveMessages: () => {
     const state = get();
-    const session = state.sessions.find(s => s.id === state.currentSessionId);
+    const session = state.sessions.find((s) => s.id === state.currentSessionId);
     if (!session) return [];
-    
+
     const messages = session.messages;
     let totalTokens = calculateContextTokens(messages);
-    
+
     if (totalTokens <= MAX_CONTEXT_TOKENS) {
       return messages;
     }
-    
+
     const effectiveMessages: ChatMessage[] = [];
     let currentTokens = 0;
-    
+
     for (let i = messages.length - 1; i >= 0; i--) {
       const msgTokens = estimateTokens(messages[i].content);
       if (currentTokens + msgTokens <= MAX_CONTEXT_TOKENS) {
@@ -353,28 +691,28 @@ export const useChatStore = create<ChatState>((set, get) => ({
         break;
       }
     }
-    
+
     return effectiveMessages;
   },
-  
+
   compressContext: () => {
     const state = get();
-    const session = state.sessions.find(s => s.id === state.currentSessionId);
+    const session = state.sessions.find((s) => s.id === state.currentSessionId);
     if (!session || session.messages.length <= 5) return;
-    
+
     const lastMessages = session.messages.slice(-5);
     const compressedSummary = `[历史对话已压缩，共 ${session.messages.length - 5} 条消息]`;
-    
+
     const compressedMessage: ChatMessage = {
       role: 'system',
       content: compressedSummary,
       timestamp: session.messages[0].timestamp,
       status: 'completed',
     };
-    
+
     const newMessages = [compressedMessage, ...lastMessages];
     const contextTokens = calculateContextTokens(newMessages);
-    
+
     set((state) => ({
       sessions: state.sessions.map((s) =>
         s.id === state.currentSessionId
@@ -385,7 +723,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
       contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
     }));
   },
-  
+
   updateSessionStatus: (sessionId, status) => {
     set((state) => ({
       sessions: state.sessions.map((s) =>
@@ -393,110 +731,130 @@ export const useChatStore = create<ChatState>((set, get) => ({
       ),
     }));
   },
-  
-  setStreamingController: (sessionId, controller) => {
-    set((state) => {
-      const newMap = new Map(state.streamingControllers);
-      newMap.set(sessionId, controller);
-      return { streamingControllers: newMap };
-    });
-  },
-  
-  removeStreamingController: (sessionId) => {
-    set((state) => {
-      const newMap = new Map(state.streamingControllers);
-      newMap.delete(sessionId);
-      return { streamingControllers: newMap };
-    });
-  },
-  
-  loadSessions: async () => {
+
+  loadSessions: async (storeId?: string) => {
     if (get().isLoadingSessions) {
-      console.log('loadSessions already in progress, skipping');
       return;
     }
-    
-    const state = get();
-    if (state.hasInitialized && state.sessions.length > 0) {
-      console.log('loadSessions skipped: already initialized with sessions');
+
+    const resolvedStoreId = storeId ?? get().scopeStoreId;
+    const loadKey = resolvedStoreId ?? '';
+
+    if (get().sessionsLoadedForStore === loadKey && get().hasInitialized) {
       return;
     }
-    
+
     set({ isLoadingSessions: true });
-    
+
     try {
-      const response = await agentApi.getChatSessions();
-      console.log('loadSessions response:', response);
+      const response = await agentApi.getChatSessions(resolvedStoreId);
       if (response.success && response.data && Array.isArray(response.data)) {
-        const sessions: ChatSession[] = response.data.map((s: any) => ({
+        const sessions: ChatSession[] = response.data.map((s: {
+          sessionId: string;
+          title: string;
+          lastMessage?: string;
+          storeId?: string;
+          createdAt?: string;
+          updatedAt?: string;
+        }) => ({
           id: s.sessionId,
           title: s.title,
           lastMessage: s.lastMessage || '',
-          timestamp: new Date(s.createdAt || s.updatedAt),
+          storeId: s.storeId ?? resolvedStoreId,
+          timestamp: new Date(s.createdAt || s.updatedAt || Date.now()),
           messages: [],
-          status: 'completed' as const,
+          status: 'idle' as const,
+          thinkingProcess: [],
+          dataSourceCalls: [],
+          workflowProgress: null,
         }));
-        
+
         const uniqueSessions = sessions.reduce((acc, session) => {
-          if (!acc.find(s => s.id === session.id)) {
+          if (!acc.find((item) => item.id === session.id)) {
             acc.push(session);
           }
           return acc;
         }, [] as ChatSession[]);
-        
-        console.log('loadSessions sessions count:', sessions.length, 'unique:', uniqueSessions.length);
-        
-        if (sessions.length !== uniqueSessions.length) {
-          console.warn('Duplicate sessions found, removed:', sessions.length - uniqueSessions.length);
-        }
-        
-        if (uniqueSessions.length > 0) {
-          set({ sessions: uniqueSessions, hasInitialized: true });
-          
-          if (!get().currentSessionId) {
-            set({ currentSessionId: uniqueSessions[0].id });
-          }
-        } else {
-          set({ hasInitialized: true });
+
+        set({
+          sessions: uniqueSessions,
+          sessionsLoadedForStore: loadKey,
+          hasInitialized: true,
+          scopeStoreId: resolvedStoreId,
+          currentSessionId: get().currentSessionId || (uniqueSessions[0]?.id ?? ''),
+        });
+
+        const activeId = get().currentSessionId;
+        if (activeId) {
+          get().loadSessionMessages(activeId);
         }
       } else {
-        set({ hasInitialized: true });
+        set({ sessions: [], sessionsLoadedForStore: loadKey, hasInitialized: true, scopeStoreId: resolvedStoreId });
       }
     } catch (error) {
       console.error('Failed to load chat sessions:', error);
-      set({ hasInitialized: true });
+      set({ hasInitialized: true, sessionsLoadedForStore: loadKey });
     } finally {
       set({ isLoadingSessions: false });
     }
   },
-  
+
+  /** 从后端拉取历史消息；流式进行中时跳过，避免覆盖正在生成的内容 */
   loadSessionMessages: async (sessionId) => {
+    if (!sessionId) return;
+
+    const { sessionMessagesLoadState } = get();
+    const loadStatus = sessionMessagesLoadState[sessionId];
+    if (loadStatus === 'loading' || loadStatus === 'loaded') {
+      return;
+    }
+
+    if (get().isSessionStreaming(sessionId)) {
+      return;
+    }
+
+    set((state) => ({
+      sessionMessagesLoadState: { ...state.sessionMessagesLoadState, [sessionId]: 'loading' },
+    }));
+
     try {
-      console.log('loadSessionMessages called with sessionId:', sessionId);
       const response = await agentApi.getChatHistory(sessionId);
-      console.log('loadSessionMessages response:', response);
-      if (response.success && response.data) {
+      if (response.success && response.data && typeof response.data === 'object') {
         const { messages, title } = response.data;
-        console.log('loadSessionMessages messages count:', (messages || []).length);
-        const parsedMessages: ChatMessage[] = (messages || []).map((m: any) => ({
-          ...m,
-          timestamp: new Date(m.timestamp),
-        }));
-        
+        const messagesArray = Array.isArray(messages) ? messages : [];
+        const parsedMessages: ChatMessage[] = messagesArray.map((m: ChatMessage & { card?: unknown }) => {
+          const card = m.card ? normalizeBusinessCard(m.card) : undefined;
+          return {
+            ...m,
+            timestamp: new Date(m.timestamp),
+            card: card ?? undefined,
+          };
+        });
+
         const contextTokens = calculateContextTokens(parsedMessages);
-        
+
         set((state) => ({
           sessions: state.sessions.map((session) =>
             session.id === sessionId
               ? { ...session, messages: parsedMessages, title: title || session.title }
               : session
           ),
-          contextUsage: contextTokens,
-          contextWarning: contextTokens > MAX_CONTEXT_TOKENS * 0.8,
+          contextUsage: state.currentSessionId === sessionId ? contextTokens : state.contextUsage,
+          contextWarning: state.currentSessionId === sessionId
+            ? contextTokens > MAX_CONTEXT_TOKENS * 0.8
+            : state.contextWarning,
+          sessionMessagesLoadState: { ...state.sessionMessagesLoadState, [sessionId]: 'loaded' },
+        }));
+      } else {
+        set((state) => ({
+          sessionMessagesLoadState: { ...state.sessionMessagesLoadState, [sessionId]: 'loaded' },
         }));
       }
     } catch (error) {
       console.error('Failed to load session messages:', error);
+      set((state) => ({
+        sessionMessagesLoadState: { ...state.sessionMessagesLoadState, [sessionId]: 'loaded' },
+      }));
     }
   },
 }));

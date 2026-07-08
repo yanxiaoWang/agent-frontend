@@ -4,16 +4,15 @@ import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import ChatInput from './ChatInput';
 import MarkdownRenderer from './MarkdownRenderer';
-import StorePerformanceCard from './StorePerformanceCard';
-import ReviewCard from './ReviewCard';
-import TaskCard from './TaskCard';
+import CardRenderer from './CardRenderer';
 import WorkflowProgress from './WorkflowProgress';
 import DataSourceMonitor from './DataSourceMonitor';
 import { useChatStore } from '@/src/store/chat';
+import { useChatStream } from '@/src/hooks/useChatStream';
 import { useAuthStore } from '@/src/store/auth';
 import { useStoreStore } from '@/src/store/store';
 import { agentApi } from '@agent/shared';
-import { QuickAction, DataSourceCallData } from '@agent/shared';
+import { QuickAction, ChatMessage, normalizeBusinessCard } from '@agent/shared';
 import { Bot, X, RefreshCw, ThumbsUp, MessageCircle, Zap, BarChart3, FileText, CheckSquare, Clock, TrendingUp, Users } from 'lucide-react';
 
 const iconMap: Record<string, any> = {
@@ -29,33 +28,27 @@ const iconMap: Record<string, any> = {
 
 export default function MobileChatPage() {
   const router = useRouter();
-  const { 
+  const {
     sessions,
     currentSessionId,
-    isLoading,
-    addMessage,
-    setMessages,
     createSession,
     switchSession,
     clearCurrentMessages,
     getCurrentSession,
-    setLoading,
+    stopSessionStream,
   } = useChatStore();
-  const { user } = useAuthStore();
+  const { sendMessage } = useChatStream();
+  const { user, stores } = useAuthStore();
   const { currentStore, loadStores } = useStoreStore();
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const [quickActions, setQuickActions] = useState<QuickAction[]>([]);
-  const [workflowProgress, setWorkflowProgress] = useState<{
-    stepIndex: number;
-    stepName: string;
-    status: 'starting' | 'executing' | 'completed' | 'failed';
-    totalSteps: number;
-  } | null>(null);
-  const [dataSourceCalls, setDataSourceCalls] = useState<DataSourceCallData[]>([]);
 
   useEffect(() => {
-    loadStores();
-  }, [loadStores]);
+    loadStores(stores);
+    if (user?.id) {
+      useChatStore.getState().setScopeStoreId(useStoreStore.getState().currentStore?.id);
+    }
+  }, [loadStores, stores, user?.id, currentStore?.id]);
 
   useEffect(() => {
     if (currentStore?.id) {
@@ -88,11 +81,11 @@ export default function MobileChatPage() {
 
   useEffect(() => {
     if (!currentSessionId && sessions.length === 0) {
-      createSession();
+      createSession(currentStore?.id);
     } else if (!currentSessionId && sessions.length > 0) {
       switchSession(sessions[0].id);
     }
-  }, [currentSessionId, sessions.length, createSession, switchSession]);
+  }, [currentSessionId, sessions.length, createSession, switchSession, currentStore?.id]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -100,80 +93,23 @@ export default function MobileChatPage() {
 
   const currentSession = getCurrentSession();
   const messages = currentSession?.messages || [];
+  const isGenerating = currentSession?.status === 'generating';
+  const dataSourceCalls = currentSession?.dataSourceCalls || [];
 
   const handleSend = async (message: string) => {
-    const userMessage = { role: 'user' as const, content: message, timestamp: new Date() };
-    addMessage(userMessage);
-    setLoading(true);
+    if (!message.trim() || !currentSessionId || isGenerating) return;
 
-    try {
-      await agentApi.chatStream(
-        {
-          message,
-          sessionId: currentSessionId,
-          userId: user?.id || '',
-          storeId: currentStore?.id,
-        },
-        (data) => {
-          if (data.type === 'metadata') {
-            addMessage({
-              role: 'assistant' as const,
-              content: '',
-              timestamp: new Date(),
-              messageType: data.messageType || 'markdown',
-              card: data.card || undefined,
-            });
-          } else if (data.type === 'workflow_progress' && data.progress) {
-            setWorkflowProgress(data.progress);
-          } else if (data.type === 'data_source_call' && data.payload) {
-            setDataSourceCalls((prev) => {
-              const existingIndex = prev.findIndex((c) => c.callId === data.payload.callId);
-              if (existingIndex >= 0) {
-                const updated = [...prev];
-                updated[existingIndex] = data.payload;
-                return updated;
-              }
-              return [...prev, data.payload];
-            });
-          } else if (data.type === 'text' && data.content) {
-            const current = getCurrentSession();
-            if (current) {
-              const newMessages = [...current.messages];
-              const lastIndex = newMessages.length - 1;
-              if (lastIndex >= 0 && newMessages[lastIndex].role === 'assistant') {
-                newMessages[lastIndex].content += data.content;
-              }
-              setMessages(newMessages);
-            }
-          } else if (data.type === 'card' && data.card) {
-            setWorkflowProgress(null);
-            const current = getCurrentSession();
-            if (current) {
-              const newMessages = [...current.messages];
-              const lastIndex = newMessages.length - 1;
-              if (lastIndex >= 0 && newMessages[lastIndex].role === 'assistant') {
-                newMessages[lastIndex].card = data.card;
-              }
-              setMessages(newMessages);
-            }
-          } else if (data.type === 'end') {
-            setWorkflowProgress(null);
-          }
-        },
-        (error) => {
-          console.error('Stream error:', error);
-        }
-      );
-    } catch (err) {
-      console.error('Chat error:', err);
-      addMessage({
-        role: 'assistant' as const,
-        content: '聊天失败，请重试',
-        timestamp: new Date(),
-        messageType: 'text',
-      });
-    } finally {
-      setLoading(false);
+    await sendMessage({
+      message,
+      sessionId: currentSessionId,
+      userId: user?.id || '',
+      storeId: currentStore?.id,
+    });
+  };
+
+  const handleStop = () => {
+    if (currentSessionId) {
+      stopSessionStream(currentSessionId);
     }
   };
 
@@ -182,7 +118,7 @@ export default function MobileChatPage() {
   };
 
   const handleNewChat = () => {
-    createSession();
+    createSession(currentStore?.id);
   };
 
   const defaultQuickActions: QuickAction[] = [
@@ -355,19 +291,19 @@ export default function MobileChatPage() {
             );
           })}
           </div>
-          <ChatInput onSend={handleSend} sessions={sessions} currentSessionId={currentSessionId} />
+          <ChatInput onSend={handleSend} onStop={handleStop} sessions={sessions} currentSessionId={currentSessionId} />
         </div>
       </div>
     </div>
   );
 }
 
-function MobileChatBubble({ message }: { message: any }) {
+function MobileChatBubble({ message }: { message: ChatMessage }) {
   const isUser = message.role === 'user';
   const isMarkdown = !isUser && (message.messageType === 'markdown' || message.messageType === 'mixed');
-  const isCard = !isUser && message.card;
+  const card = message.card ? normalizeBusinessCard(message.card) : null;
 
-  if (isCard && message.card.type === 'store_performance' && message.card.storePerformance) {
+  if (!isUser && card) {
     return (
       <div className="flex gap-3">
         <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 bg-gradient-to-br from-purple-100 to-pink-100">
@@ -379,61 +315,7 @@ function MobileChatBubble({ message }: { message: any }) {
               <MarkdownRenderer content={message.content} />
             </div>
           )}
-          <StorePerformanceCard data={message.card.storePerformance} />
-          <p className="text-xs text-gray-400 mt-2">
-            {formatTime(message.timestamp)}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (isCard && message.card.type === 'review' && message.card.reviews) {
-    const reviews = message.card.reviews.map((r: any) => ({
-      id: r.id,
-      username: r.customerName,
-      date: r.date,
-      rating: r.score,
-      type: r.platform === 'meituan' ? '美团' : r.platform === 'ctrip' ? '携程' : '抖音',
-      stayDate: '',
-      content: r.content,
-      tags: r.tags || [],
-      images: [],
-    }));
-
-    return (
-      <div className="flex gap-3">
-        <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 bg-gradient-to-br from-purple-100 to-pink-100">
-          <Bot className="w-4 h-4 text-purple-600" />
-        </div>
-        <div className="max-w-[85%]">
-          {message.content && (
-            <div className="px-4 py-3 bg-white rounded-2xl rounded-tl-sm border border-gray-100 shadow-sm mb-3">
-              <MarkdownRenderer content={message.content} />
-            </div>
-          )}
-          <ReviewCard reviews={reviews} />
-          <p className="text-xs text-gray-400 mt-2">
-            {formatTime(message.timestamp)}
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  if (isCard && message.card.type === 'task' && message.card.tasks) {
-    return (
-      <div className="flex gap-3">
-        <div className="w-8 h-8 rounded-full flex items-center justify-center flex-shrink-0 bg-gradient-to-br from-purple-100 to-pink-100">
-          <Bot className="w-4 h-4 text-purple-600" />
-        </div>
-        <div className="max-w-[85%]">
-          {message.content && (
-            <div className="px-4 py-3 bg-white rounded-2xl rounded-tl-sm border border-gray-100 shadow-sm mb-3">
-              <MarkdownRenderer content={message.content} />
-            </div>
-          )}
-          <TaskCard tasks={message.card.tasks} />
+          <CardRenderer card={card} />
           <p className="text-xs text-gray-400 mt-2">
             {formatTime(message.timestamp)}
           </p>

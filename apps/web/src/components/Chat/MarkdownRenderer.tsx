@@ -92,7 +92,6 @@ const parseCustomBlock = (text: string): CustomComponentProps | null => {
 };
 
 export default React.memo(function MarkdownRenderer({ content }: MarkdownRendererProps) {
-
   const handleParagraph = ({ children }: { children?: React.ReactNode }) => {
     const childrenArray = Array.isArray(children) ? children : [children].filter(Boolean);
     const textContent = childrenArray.map(c => {

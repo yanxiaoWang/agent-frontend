@@ -1,5 +1,17 @@
 import { apiClient } from './axios';
-import { KnowledgeBase, Document, PromptTemplate, Skill, ApiResponse, PaginatedResponse } from '../types';
+import {
+  KnowledgeBase,
+  Document,
+  PromptTemplate,
+  Skill,
+  ApiResponse,
+  PaginatedResponse,
+  KnowledgeQueryParams,
+  StoreResourceQueryParams,
+  RagSearchParams,
+  RagDebugResponse,
+} from '../types';
+import { buildRagDebugFromSearch, normalizeRagDebugResponse } from '../utils/rag';
 
 export const knowledgeApi = {
   createKnowledgeBase: async (data: Omit<KnowledgeBase, 'id' | 'createdAt' | 'updatedAt'>): Promise<ApiResponse<KnowledgeBase>> => {
@@ -7,8 +19,11 @@ export const knowledgeApi = {
     return response.data;
   },
 
-  getKnowledgeBases: async (page: number = 1, pageSize: number = 20): Promise<ApiResponse<PaginatedResponse<KnowledgeBase>>> => {
-    const response = await apiClient.get('/knowledge', { params: { page, pageSize } });
+  getKnowledgeBases: async (params: KnowledgeQueryParams): Promise<ApiResponse<PaginatedResponse<KnowledgeBase>>> => {
+    const { userId, storeId, page = 1, pageSize = 20 } = params;
+    const response = await apiClient.get('/knowledge', {
+      params: { userId, storeId, page, pageSize },
+    });
     return response.data;
   },
 
@@ -38,8 +53,50 @@ export const knowledgeApi = {
   },
 
   searchDocuments: async (knowledgeBaseId: string, query: string): Promise<ApiResponse<Document[]>> => {
-    const response = await apiClient.get(`/knowledge/${knowledgeBaseId}/search`, { params: { query } });
+    const response = await apiClient.get('/retrieval/search', { params: { knowledgeBaseId, query } });
     return response.data;
+  },
+
+  /**
+   * RAG 全链路调试接口
+   * 后端约定：POST /retrieval/:id/debug
+   * 不可用时自动降级为 search + 前端模拟 pipeline
+   */
+  ragDebug: async (params: RagSearchParams): Promise<ApiResponse<RagDebugResponse>> => {
+    const {
+      knowledgeBaseId, query, topK = 6, scoreThreshold = 0,
+      maxToken = 3500, enableRerank = true, rerankThreshold, enableMapReduce = false,
+      userId, storeId,
+    } = params;
+    try {
+      const response = await apiClient.post(`/retrieval/${knowledgeBaseId}/debug`, {
+        query, topK, scoreThreshold, maxToken, enableRerank, rerankThreshold, enableMapReduce, userId, storeId,
+      });
+      const payload = response.data?.data ?? response.data;
+      const normalized = normalizeRagDebugResponse(payload, params);
+      if (normalized) {
+        return { success: true, code: 0, message: 'ok', data: normalized };
+      }
+    } catch {
+      // 降级到 search 接口
+    }
+
+    const searchRes = await apiClient.get('/retrieval/search', {
+      params: { knowledgeBaseId, query, topK, scoreThreshold },
+    });
+    const searchData = searchRes.data?.data ?? searchRes.data;
+    const documents: Document[] = Array.isArray(searchData)
+      ? searchData
+      : Array.isArray(searchData?.data)
+        ? searchData.data
+        : [];
+
+    return {
+      success: true,
+      code: 0,
+      message: 'fallback',
+      data: buildRagDebugFromSearch(params, documents),
+    };
   },
 
   uploadDocuments: async (knowledgeBaseId: string, files: File[]): Promise<ApiResponse<{ documents: Document[]; message: string }>> => {
@@ -74,9 +131,14 @@ export const knowledgeApi = {
     return response.data;
   },
 
-  deleteDocument: async (documentId: string): Promise<ApiResponse<void>> => {
-    const response = await apiClient.delete(`/knowledge/documents/${documentId}`);
-    return response.data;
+  deleteDocument: async (knowledgeBaseId: string, documentId: string): Promise<ApiResponse<void>> => {
+    try {
+      const response = await apiClient.delete(`/knowledge/${knowledgeBaseId}/documents/${documentId}`);
+      return response.data;
+    } catch {
+      const response = await apiClient.delete(`/knowledge/documents/${documentId}`);
+      return response.data;
+    }
   },
 
   createPrompt: async (data: Omit<PromptTemplate, 'id' | 'createdAt' | 'updatedAt'>): Promise<ApiResponse<PromptTemplate>> => {
@@ -84,8 +146,9 @@ export const knowledgeApi = {
     return response.data;
   },
 
-  getPrompts: async (page: number = 1, pageSize: number = 20): Promise<ApiResponse<PaginatedResponse<PromptTemplate>>> => {
-    const response = await apiClient.get('/prompt', { params: { page, pageSize } });
+  getPrompts: async (params: StoreResourceQueryParams): Promise<ApiResponse<PaginatedResponse<PromptTemplate>>> => {
+    const { userId, storeId, page = 1, pageSize = 20 } = params;
+    const response = await apiClient.get('/prompt', { params: { userId, storeId, page, pageSize } });
     return response.data;
   },
 
@@ -109,8 +172,9 @@ export const knowledgeApi = {
     return response.data;
   },
 
-  getSkills: async (page: number = 1, pageSize: number = 20): Promise<ApiResponse<PaginatedResponse<Skill>>> => {
-    const response = await apiClient.get('/skill', { params: { page, pageSize } });
+  getSkills: async (params: StoreResourceQueryParams): Promise<ApiResponse<PaginatedResponse<Skill>>> => {
+    const { userId, storeId, page = 1, pageSize = 20 } = params;
+    const response = await apiClient.get('/skill', { params: { userId, storeId, page, pageSize } });
     return response.data;
   },
 

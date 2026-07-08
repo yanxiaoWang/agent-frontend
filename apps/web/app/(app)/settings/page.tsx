@@ -2,12 +2,15 @@
 
 import { useState } from 'react';
 import { useAuthStore } from '@/src/store/auth';
-import { User, Bell, Shield, Palette, Database, Globe } from 'lucide-react';
+import { User, Bell, Shield, Palette, Database, Globe, Zap } from 'lucide-react';
+import QuickActionSettingsPanel from '@/src/components/Chat/QuickActionSettingsPanel';
+import { useStoreStore } from '@/src/store/store';
 
-type SettingTab = 'profile' | 'notification' | 'security' | 'appearance' | 'data' | 'language';
+type SettingTab = 'profile' | 'notification' | 'security' | 'appearance' | 'data' | 'language' | 'quick-actions';
 
 export default function SettingsPage() {
   const { user, setUser } = useAuthStore();
+  const { currentStore } = useStoreStore();
   const [activeTab, setActiveTab] = useState<SettingTab>('profile');
 
   const tabs = [
@@ -17,6 +20,7 @@ export default function SettingsPage() {
     { id: 'appearance' as SettingTab, label: '外观主题', icon: Palette },
     { id: 'data' as SettingTab, label: '数据管理', icon: Database },
     { id: 'language' as SettingTab, label: '语言设置', icon: Globe },
+    { id: 'quick-actions' as SettingTab, label: '快捷按钮', icon: Zap },
   ];
 
   const [formData, setFormData] = useState({
@@ -252,6 +256,14 @@ export default function SettingsPage() {
                 ))}
               </div>
             </div>
+          )}
+
+          {activeTab === 'quick-actions' && (
+            <QuickActionSettingsPanel
+              storeId={currentStore?.id}
+              userId={user?.id}
+              canManage={user?.role === 'ADMIN' || user?.role === 'MERCHANT'}
+            />
           )}
         </div>
       </div>

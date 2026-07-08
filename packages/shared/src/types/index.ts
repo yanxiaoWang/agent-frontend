@@ -37,6 +37,7 @@ export type CardType =
   | 'task'
   | 'order';
 
+/** SSE 流式事件类型，与后端 /agent/chat/stream 返回的 data.type 对应 */
 export type StreamEventType = 'metadata' | 'text' | 'card' | 'end' | 'error' | 'thinking' | 'workflow_progress' | 'data_source_call';
 
 export type DataSourceType = 'database' | 'knowledge_base' | 'workflow' | 'skill' | 'function_calling' | 'llm_direct' | 'api';
@@ -56,27 +57,6 @@ export interface DataSourceCallData {
   functionName?: string;
   tableName?: string;
   apiEndpoint?: string;
-}
-
-export type ActionType = 'MESSAGE' | 'SKILL' | 'WORKFLOW';
-
-export interface QuickAction {
-  id: string;
-  name: string;
-  key: string;
-  label: string;
-  icon: string;
-  color: string;
-  actionType: ActionType;
-  message?: string;
-  skillKey?: string;
-  workflowKey?: string;
-  parameters?: Record<string, any>;
-  sortOrder: number;
-  isActive: boolean;
-  storeId?: string;
-  createdAt: Date;
-  updatedAt: Date;
 }
 
 export type MessageStatus = 'thinking' | 'querying' | 'processing' | 'completed' | 'failed';
@@ -100,20 +80,67 @@ export interface ChatMessage {
   toolCalls?: ToolCall[];
 }
 
-export interface BusinessCard {
-  type: CardType;
-  storePerformance?: StorePerformanceData;
-  knowledgeBase?: KnowledgeBaseData;
-  workflow?: WorkflowData;
-  chart?: ChartData;
-  table?: TableData;
-  alert?: AlertData;
-  review?: ReviewData;
-  reviews?: ReviewData[];
-  task?: TaskData;
-  tasks?: TaskData[];
-  order?: OrderData;
-  orders?: OrderData[];
+// ─── 业务卡片数据类型 ───────────────────────────────────────────
+
+export interface ReviewItem {
+  id: string;
+  platform: 'meituan' | 'ctrip' | 'douyin';
+  platformLabel?: string;
+  score: number;
+  content: string;
+  customerName: string;
+  date: string;
+  stayDate?: string;
+  replyStatus: 'pending' | 'replied';
+  tags?: string[];
+  images?: Array<{ url: string }>;
+}
+
+/** @deprecated 使用 ReviewItem */
+export type ReviewData = ReviewItem;
+
+export interface ReviewCardData {
+  title?: string;
+  summary?: {
+    total: number;
+    pendingReply: number;
+    avgScore?: number;
+  };
+  items: ReviewItem[];
+}
+
+export interface TaskCardData {
+  title?: string;
+  items: TaskData[];
+}
+
+export interface OrderCardData {
+  title?: string;
+  items: OrderData[];
+}
+
+/**
+ * 业务卡片判别联合类型
+ * type 决定 data 结构，前端 CardRenderer 按 type 分发到对应组件
+ */
+export type BusinessCard =
+  | { type: 'review'; data: ReviewCardData }
+  | { type: 'store_performance'; data: StorePerformanceData }
+  | { type: 'task'; data: TaskCardData }
+  | { type: 'order'; data: OrderCardData }
+  | { type: 'chart'; data: ChartData }
+  | { type: 'table'; data: TableData }
+  | { type: 'alert'; data: AlertData }
+  | { type: 'knowledge_base'; data: KnowledgeBaseData }
+  | { type: 'workflow'; data: WorkflowData };
+
+/** 非流式聊天响应中附带的卡片数据 */
+export interface ChatResponseData {
+  content: string;
+  sessionId: string;
+  timestamp: Date;
+  messageType?: MessageType;
+  card?: BusinessCard;
 }
 
 export interface KnowledgeBaseData {
@@ -154,17 +181,6 @@ export interface AlertData {
   type: 'success' | 'warning' | 'error' | 'info';
   title: string;
   message: string;
-}
-
-export interface ReviewData {
-  id: string;
-  platform: 'meituan' | 'ctrip' | 'douyin';
-  score: number;
-  content: string;
-  customerName: string;
-  date: string;
-  replyStatus: 'pending' | 'replied';
-  tags?: string[];
 }
 
 export interface TaskData {
@@ -234,7 +250,19 @@ export interface StreamEventRaw {
   thinking?: ThinkingData;
   progress?: WorkflowProgressData;
   dataSourceCall?: DataSourceCallData;
+  payload?: ThinkingData | WorkflowProgressData | DataSourceCallData | { content?: string; card?: BusinessCard };
 }
+
+/** chatStream onMessage 回调的联合类型，按 type 字段区分不同事件载荷 */
+export type ChatStreamEvent =
+  | { type: 'metadata'; messageType?: MessageType; card?: BusinessCard; sessionId?: string }
+  | { type: 'text'; content?: string; payload?: { content?: string } }
+  | { type: 'card'; card?: BusinessCard; payload?: { card?: BusinessCard } }
+  | { type: 'thinking'; payload: ThinkingData }
+  | { type: 'workflow_progress'; payload?: WorkflowProgressData; progress?: WorkflowProgressData }
+  | { type: 'data_source_call'; payload: DataSourceCallData }
+  | { type: 'end' }
+  | { type: 'error'; error?: string };
 
 export interface StorePerformanceData {
   date: string;
@@ -261,7 +289,7 @@ export interface KnowledgeBase {
   name: string;
   description?: string;
   userId: string;
-  storeId?: string;
+  storeId?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   createdAt: Date;
   updatedAt: Date;
@@ -288,6 +316,7 @@ export interface PromptTemplate {
   description?: string;
   category?: string;
   userId: string;
+  storeId?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   createdAt: Date;
   updatedAt: Date;
@@ -301,6 +330,7 @@ export interface Skill {
   type: SkillType;
   config: Record<string, any>;
   userId: string;
+  storeId?: string | null;
   status: 'ACTIVE' | 'INACTIVE';
   createdAt: Date;
   updatedAt: Date;
@@ -387,6 +417,14 @@ export interface LoginDto {
   password: string;
 }
 
+export interface LoginResponse {
+  access_token: string;
+  refresh_token: string;
+  expiresIn?: number;
+  user: User;
+  stores?: Store[];
+}
+
 export interface RegisterDto {
   email: string;
   password: string;
@@ -416,3 +454,7 @@ export interface PaginatedResponse<T = any> {
   pageSize: number;
   totalPages: number;
 }
+
+export * from './tenant';
+export * from './rag';
+export * from './quick-action';

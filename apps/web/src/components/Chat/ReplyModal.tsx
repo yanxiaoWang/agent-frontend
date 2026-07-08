@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import { X, Send, Wand2, Sparkles } from 'lucide-react';
-import { Review, ReviewCategory } from './ReviewCard';
+import { ReviewItem } from '@agent/shared';
+import { ReviewCategory } from './ReviewCard';
 
 interface ReplyModalProps {
-  review: Review;
+  review: ReviewItem;
   category: ReviewCategory;
   onClose: () => void;
   onSubmit: (reviewId: string, content: string) => void;
@@ -51,7 +52,7 @@ export default function ReplyModal({ review, category, onClose, onSubmit }: Repl
         body: JSON.stringify({
           prompt,
           reviewContent: review.content,
-          rating: review.rating,
+          rating: review.score,
           category,
         }),
       });
@@ -112,7 +113,7 @@ export default function ReplyModal({ review, category, onClose, onSubmit }: Repl
                 <span className="text-white font-bold text-xs">匿</span>
               </div>
               <div>
-                <div className="text-sm font-medium text-gray-900">{review.username}</div>
+                <div className="text-sm font-medium text-gray-900">{review.customerName}</div>
                 <div className="text-xs text-gray-500">{review.date}</div>
               </div>
             </div>
