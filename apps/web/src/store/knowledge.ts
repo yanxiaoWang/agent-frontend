@@ -55,7 +55,7 @@ interface KnowledgeState {
   loadSkills: () => Promise<void>;
   loadActiveTab: () => Promise<void>;
 
-  createKnowledgeBase: (data: { name: string; description?: string; status?: KnowledgeBase['status'] }) => Promise<void>;
+  createKnowledgeBase: (data: { name: string; description?: string; status?: KnowledgeBase['status'], type: KnowledgeBase['type'] }) => Promise<void>;
   updateKnowledgeBase: (id: string, data: Partial<KnowledgeBase>) => Promise<void>;
   deleteKnowledgeBase: (id: string) => Promise<void>;
 
@@ -238,7 +238,7 @@ export const useKnowledgeStore = create<KnowledgeState>((set, get) => ({
     if (!scope) return;
 
     const payload = withTenantScope(
-      { ...data, status: data.status || 'ACTIVE' },
+      { ...data, status: data.status || 'ACTIVE', type: data.type || 'FAQ' },
       scope,
       'store',
     );

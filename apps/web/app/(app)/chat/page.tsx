@@ -28,7 +28,6 @@ export default function ChatPage() {
     currentSessionId,
     isLoadingSessions,
     hasInitialized,
-    sessionStreamMap,
     createSession,
     switchSession,
     clearCurrentMessages,
@@ -54,9 +53,8 @@ export default function ChatPage() {
   const dataSourceCalls = currentSession?.dataSourceCalls || [];
 
   // 流式状态从 store 派生，切换会话时自动切换到对应会话的 buffer
-  const streamState = sessionStreamMap.get(currentSessionId);
+  const streamContent = useChatStore((s) => s.sessionStreamMap.get(s.currentSessionId)?.rawBuffer ?? '');
   const isStreaming = currentSession?.status === 'generating';
-  const streamContent = streamState?.rawBuffer ?? '';
 
   useEffect(() => {
     if (!user?.id || stores.length === 0) return;
@@ -115,7 +113,7 @@ export default function ChatPage() {
     return () => {
       window.removeEventListener('resize', updateHeight);
     };
-  }, []);
+  }, [messages.length, showQuickActionSettings]);
 
   useEffect(() => {
     if (messages.length > 0 && virtuosoHeight) {
@@ -321,7 +319,6 @@ export default function ChatPage() {
               onAction={handleQuickAction}
               disabled={isStreaming}
               variant="chip"
-              showGroupLabel
             />
             <ChatInput
               onSend={handleSend}

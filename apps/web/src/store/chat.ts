@@ -28,6 +28,33 @@ const estimateTokens = (text: string): number => {
   return Math.floor(text.length * TOKEN_PER_CHAR);
 };
 
+function normalizeThinkingData(raw: unknown): ThinkingData | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const t = raw as Record<string, unknown>;
+  if (t.step == null && !t.title) return null;
+  return {
+    step: Number(t.step ?? 0),
+    totalSteps: Number(t.totalSteps ?? 1),
+    title: String(t.title ?? ''),
+    description: String(t.description ?? ''),
+    code: t.code ? String(t.code) : undefined,
+    file: t.file ? String(t.file) : undefined,
+    tags: Array.isArray(t.tags) ? t.tags as string[] : undefined,
+    duration: t.duration != null ? Number(t.duration) : undefined,
+  };
+}
+
+function extractTextContent(data: ChatStreamEvent, payload: unknown): string | undefined {
+  if ('content' in data && typeof data.content === 'string' && data.content) {
+    return data.content;
+  }
+  if (typeof payload === 'object' && payload && 'content' in payload) {
+    const c = (payload as { content?: string }).content;
+    if (c) return c;
+  }
+  return undefined;
+}
+
 const calculateContextTokens = (messages: ChatMessage[]): number => {
   return messages.reduce((total, msg) => {
     const base = estimateTokens(msg.content);
@@ -167,6 +194,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   /** 分发 SSE 事件到对应会话的状态字段，兼容 payload 包装和扁平两种格式 */
   handleStreamEvent: (sessionId, data) => {
     const payload = ('payload' in data && data.payload) ? data.payload : data;
+    const stream = get().sessionStreamMap.get(sessionId);
 
     switch (data.type) {
       case 'workflow_progress': {
@@ -174,32 +202,57 @@ export const useChatStore = create<ChatState>((set, get) => ({
         get().setWorkflowProgress(sessionId, progress as ChatSession['workflowProgress']);
         break;
       }
-      case 'thinking':
-        get().updateThinkingProcess(sessionId, payload as ThinkingData);
+      case 'thinking': {
+        const thinking = normalizeThinkingData(payload) ?? normalizeThinkingData(data);
+        if (thinking) {
+          get().updateThinkingProcess(sessionId, thinking);
+          if (stream) {
+            get().updateMessageStatus(stream.assistantMessageIndex, 'thinking', sessionId);
+          }
+        }
         break;
+      }
       case 'data_source_call':
         get().updateDataSourceCall(sessionId, payload as DataSourceCallData);
         break;
-      case 'end':
+      case 'end': {
+        const content = extractTextContent(data, payload);
+        if (content && stream) {
+          const delta = stream.rawBuffer.length >= content.length
+            ? ''
+            : content.slice(stream.rawBuffer.length);
+          if (delta) {
+            get().appendStreamChunk(sessionId, delta);
+          } else if (!stream.rawBuffer) {
+            get().appendStreamChunk(sessionId, content);
+          }
+        }
         get().setWorkflowProgress(sessionId, null);
+        if (stream) {
+          get().updateMessageStatus(stream.assistantMessageIndex, 'completed', sessionId);
+        }
         break;
+      }
       case 'text': {
-        const content = ('content' in data && data.content)
-          || (typeof payload === 'object' && payload && 'content' in payload ? (payload as { content?: string }).content : undefined);
-        if (content) {
-          get().appendStreamChunk(sessionId, content);
+        const content = extractTextContent(data, payload);
+        if (content && stream) {
+          const delta = content.startsWith(stream.rawBuffer)
+            ? content.slice(stream.rawBuffer.length)
+            : content;
+          if (delta) {
+            get().appendStreamChunk(sessionId, delta);
+          }
+          get().updateMessageStatus(stream.assistantMessageIndex, 'processing', sessionId);
         }
         break;
       }
       case 'metadata': {
-        const stream = get().sessionStreamMap.get(sessionId);
         if (stream && 'messageType' in data && data.messageType) {
           get().updateMessageType(stream.assistantMessageIndex, data.messageType, sessionId);
         }
         break;
       }
       case 'card': {
-        const stream = get().sessionStreamMap.get(sessionId);
         const rawCard = ('card' in data && data.card)
           || (typeof payload === 'object' && payload && 'card' in payload
             ? (payload as { card?: unknown }).card
@@ -208,6 +261,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
         if (stream && card) {
           get().updateMessageCard(stream.assistantMessageIndex, card, sessionId);
           get().updateMessageType(stream.assistantMessageIndex, 'mixed', sessionId);
+          get().updateMessageStatus(stream.assistantMessageIndex, 'processing', sessionId);
         }
         break;
       }
@@ -225,6 +279,8 @@ export const useChatStore = create<ChatState>((set, get) => ({
     if (stream.rawBuffer) {
       get().updateMessageContent(stream.assistantMessageIndex, stream.rawBuffer, sessionId);
     }
+
+    get().updateMessageStatus(stream.assistantMessageIndex, 'completed', sessionId);
 
     set((state) => {
       const newMap = new Map(state.sessionStreamMap);

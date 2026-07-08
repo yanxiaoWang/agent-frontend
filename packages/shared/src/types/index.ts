@@ -258,10 +258,10 @@ export type ChatStreamEvent =
   | { type: 'metadata'; messageType?: MessageType; card?: BusinessCard; sessionId?: string }
   | { type: 'text'; content?: string; payload?: { content?: string } }
   | { type: 'card'; card?: BusinessCard; payload?: { card?: BusinessCard } }
-  | { type: 'thinking'; payload: ThinkingData }
+  | ({ type: 'thinking' } & ThinkingData & { payload?: ThinkingData })
   | { type: 'workflow_progress'; payload?: WorkflowProgressData; progress?: WorkflowProgressData }
   | { type: 'data_source_call'; payload: DataSourceCallData }
-  | { type: 'end' }
+  | { type: 'end'; content?: string }
   | { type: 'error'; error?: string };
 
 export interface StorePerformanceData {
@@ -284,9 +284,12 @@ export interface ChatSession {
   updatedAt: Date;
 }
 
+type KnowledgeBaseType =  'FAQ' | 'MANUAL'|'POLICY'|'DATA_ANALYSIS';
+
 export interface KnowledgeBase {
   id: string;
   name: string;
+  type: KnowledgeBaseType;
   description?: string;
   userId: string;
   storeId?: string | null;
