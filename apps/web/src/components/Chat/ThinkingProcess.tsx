@@ -19,7 +19,14 @@ export default function ThinkingProcess({ thoughts, isLive = false }: ThinkingPr
   if (thoughts.length === 0) return null;
 
   const latest = thoughts[thoughts.length - 1];
-  const totalSteps = latest?.totalSteps || thoughts.length;
+  const totalSteps = Math.max(
+    latest?.totalSteps ?? 0,
+    ...thoughts.map((t) => t.totalSteps ?? 0),
+    thoughts.length,
+  );
+  const headerLabel = isLive
+    ? (latest?.title ? `正在执行：${latest.title}` : '正在思考')
+    : '思考过程';
 
   return (
     <div className="my-3 bg-gradient-to-r from-purple-50 to-blue-50 rounded-xl border border-purple-100 overflow-hidden">
@@ -34,9 +41,7 @@ export default function ThinkingProcess({ thoughts, isLive = false }: ThinkingPr
           ) : (
             <span className="w-2 h-2 rounded-full bg-green-500" />
           )}
-          <span className="font-medium text-gray-700">
-            {isLive ? '正在思考' : '思考过程'}
-          </span>
+          <span className="font-medium text-gray-700">{headerLabel}</span>
           <span className="text-xs text-gray-500">
             {thoughts.length}/{totalSteps} 步
           </span>

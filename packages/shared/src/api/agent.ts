@@ -4,7 +4,7 @@ import { quickActionApi } from './quick-action';
 import { parseSSEStream } from '../utils/sse';
 
 export const agentApi = {
-  /** 非流式聊天，作为流式失败时的降级兜底 */
+  /** 非流式聊天，作为流式失败时的降级兜底  */
   chat: async (dto: ChatDto): Promise<ApiResponse<ChatResponseData>> => {
     const response = await apiClient.post('/agent/chat', dto);
     return response.data;

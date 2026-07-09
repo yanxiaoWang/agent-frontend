@@ -11,7 +11,7 @@ export interface SendMessageParams {
 
 /**
  * Web 端聊天流式 Hook：编排 sendMessage 流程，底层 API 复用 @agent/shared。
- * 状态仍由 useChatStore 管理，切换会话不会中断后台生成。
+ * 状态仍由 useChatStore 管理，切换会话不会中断后台生成。 
  */
 export function useChatStream() {
   const chatStream = useCallback(agentApi.chatStream, []);

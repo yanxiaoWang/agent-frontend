@@ -157,7 +157,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
   sessionStreamMap: new Map(),
   sessionMessagesLoadState: {},
 
-  /** 阶段 1：开启流式，创建 AbortController 并清空缓冲区 */
+  /** 阶段 1：开启流式，创建 AbortController 并清空缓冲区 状态由 useChatStore 管理，切换会话不会中断后台生成。 */
   startSessionStream: (sessionId, assistantMessageIndex) => {
     const abortController = new AbortController();
     set((state) => {
@@ -174,7 +174,7 @@ export const useChatStore = create<ChatState>((set, get) => ({
     return abortController;
   },
 
-  /** 追加文本分片到 rawBuffer，同步更新该会话的临时 AI 消息 */
+  /** 追加文本分片到 rawBuffer；流式期间不写 sessions，避免整页高频重渲染 */
   appendStreamChunk: (sessionId, chunk) => {
     const stream = get().sessionStreamMap.get(sessionId);
     if (!stream) return;
@@ -188,7 +188,6 @@ export const useChatStore = create<ChatState>((set, get) => ({
       }
       return { sessionStreamMap: newMap };
     });
-    get().updateMessageContent(stream.assistantMessageIndex, newBuffer, sessionId);
   },
 
   /** 分发 SSE 事件到对应会话的状态字段，兼容 payload 包装和扁平两种格式 */
@@ -321,13 +320,14 @@ export const useChatStore = create<ChatState>((set, get) => ({
 
   updateThinkingProcess: (sessionId, thinkingData) => set((state) => ({
     sessions: state.sessions.map((session) => {
-      if (session.id === sessionId) {
-        return {
-          ...session,
-          thinkingProcess: [...session.thinkingProcess, thinkingData],
-        };
-      }
-      return session;
+      if (session.id !== sessionId) return session;
+
+      const existingIndex = session.thinkingProcess.findIndex((t) => t.step === thinkingData.step);
+      const thinkingProcess = existingIndex >= 0
+        ? session.thinkingProcess.map((t, i) => (i === existingIndex ? thinkingData : t))
+        : [...session.thinkingProcess, thinkingData].sort((a, b) => a.step - b.step);
+
+      return { ...session, thinkingProcess };
     }),
   })),
 

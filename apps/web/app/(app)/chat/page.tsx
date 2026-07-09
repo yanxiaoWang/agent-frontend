@@ -6,12 +6,14 @@
  * 切换会话不会中断后台生成。
  */
 
-import React, { useEffect, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useRef, useState, useCallback, useMemo } from 'react';
 import { Virtuoso, VirtuosoHandle } from 'react-virtuoso';
 import ChatSidebar from '@/src/components/Chat/ChatSidebar';
 import ChatInput from '@/src/components/Chat/ChatInput';
 import ChatMessageItem from '@/src/components/Chat/ChatMessageItem';
+import StreamingChatMessageItem from '@/src/components/Chat/StreamingChatMessageItem';
 import { useChatStore } from '@/src/store/chat';
+import { useShallow } from 'zustand/react/shallow';
 import { useChatStream } from '@/src/hooks/useChatStream';
 import { useAuthStore } from '@/src/store/auth';
 import { useStoreStore } from '@/src/store/store';
@@ -32,9 +34,34 @@ export default function ChatPage() {
     switchSession,
     clearCurrentMessages,
     stopSessionStream,
-  } = useChatStore();
-  const { sendMessage } = useChatStream();
+  } = useChatStore(useShallow((s) => ({
+    sessions: s.sessions,
+    currentSessionId: s.currentSessionId,
+    isLoadingSessions: s.isLoadingSessions,
+    hasInitialized: s.hasInitialized,
+    createSession: s.createSession,
+    switchSession: s.switchSession,
+    clearCurrentMessages: s.clearCurrentMessages,
+    stopSessionStream: s.stopSessionStream,
+  })));
 
+  const isStreaming = useChatStore((s) => {
+    const session = s.sessions.find((item) => item.id === s.currentSessionId);
+    return session?.status === 'generating';
+  });
+
+  const currentSession = useMemo(
+    () => sessions.find((s) => s.id === currentSessionId),
+    [sessions, currentSessionId],
+  );
+  const messages = useMemo(
+    () => (Array.isArray(currentSession?.messages) ? currentSession.messages : []),
+    [currentSession?.messages],
+  );
+  const thinkingProcess = currentSession?.thinkingProcess || [];
+  const dataSourceCalls = currentSession?.dataSourceCalls || [];
+
+  const { sendMessage } = useChatStream();
   const { user, stores } = useAuthStore();
   const { currentStore } = useStoreStore();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -47,14 +74,32 @@ export default function ChatPage() {
   const isScrollingRef = useRef(false);
   const scrollTimeoutRef = useRef<number | null>(null);
 
-  const currentSession = sessions.find((s) => s.id === currentSessionId);
-  const messages = Array.isArray(currentSession?.messages) ? currentSession.messages : [];
-  const thinkingProcess = currentSession?.thinkingProcess || [];
-  const dataSourceCalls = currentSession?.dataSourceCalls || [];
+  const lastMessageIndex = messages.length - 1;
 
-  // 流式状态从 store 派生，切换会话时自动切换到对应会话的 buffer
-  const streamContent = useChatStore((s) => s.sessionStreamMap.get(s.currentSessionId)?.rawBuffer ?? '');
-  const isStreaming = currentSession?.status === 'generating';
+  const renderMessage = useCallback((index: number) => {
+    const message = messages[index];
+    const isLastAssistant = index === lastMessageIndex && message.role === 'assistant';
+
+    // if (isLastAssistant && isStreaming) {
+    //   return (
+    //     <div className="p-5">
+    //       <StreamingChatMessageItem
+    //         message={message}
+    //         thinkingProcess={thinkingProcess}
+    //       />
+    //     </div>
+    //   );
+    // }
+
+    return (
+      <div className="p-5">
+        <ChatMessageItem
+          message={message}
+          thinkingProcess={isLastAssistant ? thinkingProcess : undefined}
+        />
+      </div>
+    );
+  }, [messages, lastMessageIndex, isStreaming, thinkingProcess]);
 
   useEffect(() => {
     if (!user?.id || stores.length === 0) return;
@@ -123,14 +168,6 @@ export default function ChatPage() {
       return () => clearTimeout(timer);
     }
   }, [currentSessionId, messages.length, virtuosoHeight]);
-
-  useEffect(() => {
-    if (isStreaming && pinnedToBottomRef.current && messages.length > 0) {
-      requestAnimationFrame(() => {
-        virtuosoRef.current?.scrollToIndex({ index: messages.length - 1, behavior: 'smooth', align: 'end' });
-      });
-    }
-  }, [streamContent, isStreaming, messages.length]);
 
   /** 组件卸载时仅终止当前激活会话的流，其他会话后台任务不受影响 */
   useEffect(() => {
@@ -263,22 +300,11 @@ export default function ChatPage() {
                 ref={virtuosoRef}
                 style={{ height: '100%' }}
                 data={messages}
-                itemContent={(index, message) => (
-                  <div className="p-5">
-                    <ChatMessageItem
-                      key={index}
-                      message={message}
-                      isStreaming={index === messages.length - 1 && message.role === 'assistant' && isStreaming}
-                      streamingContent={index === messages.length - 1 && message.role === 'assistant' && isStreaming ? streamContent : undefined}
-                      onSend={handleSend}
-                      isLast={index === messages.length - 1}
-                      thinkingProcess={index === messages.length - 1 && message.role === 'assistant' ? thinkingProcess : undefined}
-                    />
-                  </div>
-                )}
-                followOutput={pinnedToBottom}
+                computeItemKey={(index) => `msg-${index}`}
+                itemContent={renderMessage}
+                followOutput={isStreaming && pinnedToBottom ? 'auto' : false}
                 increaseViewportBy={200}
-                initialTopMostItemIndex={messages.length - 1}
+                initialTopMostItemIndex={Math.max(0, messages.length - 1)}
                 onScroll={(e) => {
                   if (isScrollingRef.current) return;
 

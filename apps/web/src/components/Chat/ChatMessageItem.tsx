@@ -1,5 +1,6 @@
 'use client';
 
+import { memo } from 'react';
 import { Bot, ThumbsUp, MessageCircle } from 'lucide-react';
 import ToolCallStatusCard from './ToolCallStatusCard';
 import { ChatMessage, ThinkingData } from '@agent/shared';
@@ -11,16 +12,13 @@ interface ChatMessageItemProps {
   message: ChatMessage;
   isStreaming?: boolean;
   streamingContent?: string;
-  onSend?: (message: string) => void;
-  isLast?: boolean;
   thinkingProcess?: ThinkingData[];
 }
 
-export default function ChatMessageItem({
+function ChatMessageItem({
   message,
   isStreaming,
   streamingContent,
-  isLast,
   thinkingProcess,
 }: ChatMessageItemProps) {
   const displayContent = isStreaming ? (streamingContent ?? message.content) : message.content;
@@ -53,7 +51,7 @@ export default function ChatMessageItem({
               ? 'bg-gradient-to-r from-blue-500 to-blue-600 text-white rounded-tr-sm shadow-md'
               : 'bg-white text-gray-800 rounded-tl-sm border border-gray-100 shadow-sm'
           }`}>
-            {isAssistant && message.status && isStreaming && (
+            {isAssistant && message.status && isStreaming && !hasThinking && (
               <div className="mb-3">
                 <ToolCallStatusCard status={message.status} toolCalls={message.toolCalls} />
               </div>
@@ -100,3 +98,5 @@ export default function ChatMessageItem({
     </div>
   );
 }
+
+export default memo(ChatMessageItem);
